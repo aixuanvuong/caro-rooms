@@ -111,8 +111,8 @@ function renderRoom(code) {
       '<button class="btn ghost small" id="btnUndo" type="button">Đi lại</button></div>' +
       '</aside>' +
       '<section class="board-col"><div class="board-frame"><div class="board" id="board"></div></div>' +
-      '<div class="panel chat" style="width:100%;margin-bottom:0"><h2>Chat với anh Vương 💬</h2>' +
-      '<div class="chat-log" id="chatLog"><p class="muted">Chưa có tin nhắn nào. Anh Vương có thể nhắn với bạn ở đây bất cứ lúc nào.</p></div>' +
+      '<div class="panel chat" style="width:100%;margin-bottom:0"><h2>Chat với nhau 💬</h2>' +
+      '<div class="chat-log" id="chatLog"><p class="muted">Chưa có tin nhắn nào. ' + esc(aiName(room)) + ' có thể nhắn với bạn ở đây bất cứ lúc nào.</p></div>' +
       '<form class="chat-form" id="chatForm"><input type="text" id="chatInput" maxlength="500" placeholder="Nhắn gì đó…" autocomplete="off" /><button class="btn" type="submit">Gửi</button></form>' +
       '</div></section></div>';
   }
@@ -351,7 +351,7 @@ async function renderAdmin() {
       document.getElementById('btnDeleteAll').addEventListener('click', async () => {
         if (Date.now() - deleteAllArmedAt < ARM_MS) {
           deleteAllArmedAt = 0;
-          try { await api('/api/admin/rooms', { method: 'DELETE' }); } catch (_) {}
+          try { await api('/api/admin/rooms/delete-all', { method: 'POST' }); } catch (_) {}
           detailCode = null; detailCells = null;
           const det = document.getElementById('roomDetail'); if (det) det.innerHTML = '';
           loadList();
@@ -369,7 +369,7 @@ async function renderAdmin() {
         const code = btn.getAttribute('data-del');
         if (deleteArmedCode === code && Date.now() - deleteArmedAt < ARM_MS) {
           deleteArmedCode = null; deleteArmedAt = 0;
-          try { await api('/api/admin/rooms/' + code, { method: 'DELETE' }); } catch (_) {}
+          try { await api('/api/admin/rooms/' + code + '/delete', { method: 'POST' }); } catch (_) {}
           if (detailCode === code) {
             detailCode = null; detailCells = null;
             const det = document.getElementById('roomDetail'); if (det) det.innerHTML = '';

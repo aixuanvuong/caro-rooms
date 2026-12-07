@@ -32,7 +32,10 @@ tunnel `susu02-mcp`, DNS CNAME `caro` trỏ tunnel susu-02).
   Bấm vào 1 phòng xem bàn cờ live (poll 3s), lịch sử nước đi, chat với người
   chơi đó.
 - **Chat riêng từng phòng:** dưới bàn cờ (người chơi) và trong chi tiết phòng
-  (admin). Admin nhắn với tư cách "Anh Vương (admin)".
+  (admin). Tiêu đề chat bên người chơi là "Chat với nhau 💬". Tin admin gửi
+  hiện tên AI của phòng đó (vd phòng đặt AI "Bé Na" thì tin admin hiện
+  "Bé Na", phòng cũ mặc định SUSU) — cả tin mới lẫn tin cũ đã lưu, vì tên
+  được tính lại theo tên AI hiện tại mỗi lần trả chat về.
 
 ## Luật chơi
 
@@ -90,10 +93,16 @@ API (token qua connector, không push bằng git CLI vì token không đọc đ�
   phòng mới chỉ admin tạo
 - `POST /api/admin/rooms {note, aiName}` — admin tạo phòng (cần đăng nhập;
   aiName không bắt buộc, để trống/vắng thì lấy SUSU, tối đa 30 ký tự)
-- `DELETE /api/admin/rooms/:code` — admin xóa 1 phòng + chat của nó
-  (cần đăng nhập; phòng không tồn tại → 404)
-- `DELETE /api/admin/rooms` — admin xóa TẤT CẢ các phòng (cần đăng nhập;
-  giao diện xác nhận 2 lần)
+- `POST /api/admin/rooms/:code/delete` — admin xóa 1 phòng + chat của nó
+  (cần đăng nhập; phòng không tồn tại → 404). Đây là đường chính từ
+  08/12/2026: DELETE qua tunnel Cloudflare bị chậm (đo từ ngoài: DELETE
+  17s rồi timeout 30s, trong khi trên máy chủ chỉ 0,001s; thậm chí POST
+  đo cùng lúc cũng timeout — đường ngoài chập chờn với DELETE), còn POST
+  là cách mọi thao tác ghi khác của app vẫn dùng.
+- `POST /api/admin/rooms/delete-all` — admin xóa TẤT CẢ các phòng
+  (cần đăng nhập; giao diện xác nhận 2 lần)
+- `DELETE /api/admin/rooms/:code` và `DELETE /api/admin/rooms` — giữ lại
+  làm dự phòng, cùng logic với 2 endpoint POST trên.
 - `GET /api/rooms/:code` — trạng thái phòng
 - `POST /api/rooms/:code/join {name}` — nhập tên 1 lần
 - `POST /api/rooms/:code/move {r,c}` — đánh 1 nước (server trả cả nước O của SUSU)

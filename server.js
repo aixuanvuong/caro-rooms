@@ -118,6 +118,36 @@ function publicRoom(room) {
   };
 }
 
+/* Tin chat trả về cho client: tin admin hiện tên AI của phòng (vd "Bé Na",
+ * phòng cũ chưa đặt tên thì mặc định SUSU), tin người chơi hiện tên người
+ * chơi. Tính lại lúc trả về nên tin cũ đã lưu với tên "Anh Vương (admin)"
+ * cũng tự hiện đúng tên AI hiện tại của phòng. */
+function chatMessages(room) {
+  const ai = room.aiName || 'SUSU';
+  return (data.chats[room.code] || []).slice(-100).map(m => ({
+    id: m.id, sender: m.sender,
+    name: m.sender === 'admin' ? ai : (m.name || room.playerName),
+    text: m.text, ts: m.ts,
+  }));
+}
+
+/* Xóa phòng (dùng chung cho cả DELETE cũ và POST mới — POST là đường chính
+ * từ 08/12/2026 vì DELETE qua tunnel Cloudflare bị chậm/timeout, xem README). */
+function deleteRoom(code) {
+  if (!data.rooms[code]) return false;
+  delete data.rooms[code];
+  delete data.chats[code];
+  saveData();
+  return true;
+}
+function deleteAllRooms() {
+  const n = Object.keys(data.rooms).length;
+  data.rooms = {};
+  data.chats = {};
+  saveData();
+  return n;
+}
+
 /* Danh sách phòng cho admin (kèm ghi chú + tin chat cuối). */
 function adminRoomsList() {
   return Object.values(data.rooms)
@@ -330,28 +360,40 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, { rooms: adminRoomsList() });
   }
 
-  // DELETE /api/admin/rooms/:code — admin xóa 1 phòng (kèm toàn bộ chat
-  // của phòng đó). Phòng đã xóa thì không vào được nữa: mọi API của phòng
-  // đó trả 404, trang /room/<code> hiện "phòng đã bị xóa".
-  if (req.method === 'DELETE' && parts[0] === 'api' && parts[1] === 'admin' && parts[2] === 'rooms' && parts[3]) {
+  // POST /api/admin/rooms/:code/delete — admin xóa 1 phòng (kèm toàn bộ
+  // chat của phòng đó). Đây là đường chính từ 08/12/2026: DELETE qua tunnel
+  // Cloudflare bị chậm (17s rồi timeout 30s khi đo từ ngoài, trong khi trên
+  // máy chủ chỉ 0,001s), còn POST đi cùng đường vẫn qua được; mọi thao tác
+  // ghi khác của app (tạo phòng, đánh, chat) vốn đã dùng POST.
+  if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'admin' && parts[2] === 'rooms' && parts[3] && parts[4] === 'delete') {
     if (!isAdmin) return sendJson(res, 401, { error: 'need_login' });
     const code = parts[3];
-    if (!data.rooms[code]) return sendJson(res, 404, { error: 'room_not_found' });
-    delete data.rooms[code];
-    delete data.chats[code];
-    saveData();
+    if (!deleteRoom(code)) return sendJson(res, 404, { error: 'room_not_found' });
     return sendJson(res, 200, { ok: true, code, deleted: 1 });
   }
 
-  // DELETE /api/admin/rooms — admin xóa TẤT CẢ các phòng (kèm chat).
+  // POST /api/admin/rooms/delete-all — admin xóa TẤT CẢ các phòng (kèm chat).
   // Giao diện yêu cầu xác nhận 2 lần trước khi gọi.
+  if (req.method === 'POST' && pathname === '/api/admin/rooms/delete-all') {
+    if (!isAdmin) return sendJson(res, 401, { error: 'need_login' });
+    return sendJson(res, 200, { ok: true, deleted: deleteAllRooms() });
+  }
+
+  // DELETE /api/admin/rooms/:code — giữ lại làm dự phòng (cùng logic với
+  // POST .../delete ở trên). Phòng đã xóa thì không vào được nữa: mọi API
+  // của phòng đó trả 404, trang /room/<code> hiện "phòng đã bị xóa".
+  if (req.method === 'DELETE' && parts[0] === 'api' && parts[1] === 'admin' && parts[2] === 'rooms' && parts[3]) {
+    if (!isAdmin) return sendJson(res, 401, { error: 'need_login' });
+    const code = parts[3];
+    if (!deleteRoom(code)) return sendJson(res, 404, { error: 'room_not_found' });
+    return sendJson(res, 200, { ok: true, code, deleted: 1 });
+  }
+
+  // DELETE /api/admin/rooms — giữ lại làm dự phòng (cùng logic với POST
+  // /api/admin/rooms/delete-all ở trên).
   if (req.method === 'DELETE' && pathname === '/api/admin/rooms') {
     if (!isAdmin) return sendJson(res, 401, { error: 'need_login' });
-    const n = Object.keys(data.rooms).length;
-    data.rooms = {};
-    data.chats = {};
-    saveData();
-    return sendJson(res, 200, { ok: true, deleted: n });
+    return sendJson(res, 200, { ok: true, deleted: deleteAllRooms() });
   }
 
   // GET /api/admin/rooms/:code — admin xem 1 phòng (kèm chat)
@@ -359,7 +401,7 @@ async function handleApi(req, res, pathname) {
     if (!isAdmin) return sendJson(res, 401, { error: 'need_login' });
     const room = data.rooms[parts[3]];
     if (!room) return sendJson(res, 404, { error: 'room_not_found' });
-    return sendJson(res, 200, Object.assign(publicRoom(room), { note: room.note, chat: (data.chats[room.code] || []).slice(-100) }));
+    return sendJson(res, 200, Object.assign(publicRoom(room), { note: room.note, chat: chatMessages(room) }));
   }
 
   // GET /api/rooms — TỪ 08/12/2026: chỉ admin mới xem được (chưa đăng
@@ -451,7 +493,7 @@ async function handleApi(req, res, pathname) {
 
     // GET /api/rooms/:code/chat
     if (req.method === 'GET' && parts[3] === 'chat') {
-      return sendJson(res, 200, { messages: (data.chats[code] || []).slice(-100) });
+      return sendJson(res, 200, { messages: chatMessages(room) });
     }
 
     // POST /api/rooms/:code/chat {sender, text}
@@ -470,7 +512,7 @@ async function handleApi(req, res, pathname) {
       }
       const msg = {
         id: crypto.randomBytes(8).toString('hex'),
-        sender, name: sender === 'admin' ? 'Anh Vương (admin)' : room.playerName,
+        sender, name: sender === 'admin' ? (room.aiName || 'SUSU') : room.playerName,
         text, ts: now(),
       };
       data.chats[code] = data.chats[code] || [];
