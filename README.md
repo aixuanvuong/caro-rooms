@@ -1,22 +1,29 @@
 # Cờ Caro — hệ phòng nhiều người
 
-Host công khai: **https://caro.xv-ai.ggff.net** (máy Nodaroo, cổng 8080,
-tunnel `nodaroo-mcp`, DNS CNAME `caro` đã thêm).
+Host công khai: **https://caro.xv-ai.ggff.net** (máy cloud susu-02, cổng 18084,
+tunnel `susu02-mcp`, DNS CNAME `caro` trỏ tunnel susu-02).
 
 ## Luồng chơi (đã chốt với anh Vương)
 
+- **Trang chủ (`/`): TRẮNG hoàn toàn (từ 08/12/2026).** Khách mở trang chủ
+  không thấy gì hết — không danh sách phòng, không form tạo phòng, không
+  link admin. Chỉ admin truy cập được `/admin` (cần mật khẩu), người chơi
+  vào thẳng phòng bằng link `/room/<id>` do admin gửi. (Lưu ý: ảnh chụp
+  màn hình cũ vẫn hiện danh sách phòng là do trình duyệt cache bản cũ —
+  tải lại trang / xóa cache là thấy trang trắng.)
 - **Admin tạo phòng:** vào `/admin`, đăng nhập, bấm **Tạo phòng mới** — mỗi lần
   1 phòng với ID ngẫu nhiên 6 ký tự, kèm link đầy đủ
   `https://caro.xv-ai.ggff.net/room/<id>` để copy gửi cho 1 người.
   Có thể ghi chú "gửi cho ai" (chỉ admin thấy).
-- **Trang chủ khách (`/`):** chỉ hiển thị danh sách các phòng (mã phòng, tên
-  người chơi, trạng thái, số nước, nút "Vào phòng chơi"). Phòng đang chơi lên
-  trước, phòng chưa có người tiếp theo, phòng đã xong xuống dưới. Không có
-  phần tạo phòng mới, không hiển thị phần admin trên trang chủ.
 - **Người được chia sẻ:** mở link phòng là vào thẳng phòng đó, nhập tên 1 lần
   để hiển thị trong phòng, rồi đấu với SUSU. Không cần tự tạo phòng.
 - **Tạo phòng mới — chỉ admin:** từ 08/12/2026, `POST /api/rooms` (tự tạo
   phòng) đã tắt, trả `403 admin_only`. Phòng mới chỉ admin tạo trong `/admin`.
+- **Admin xóa phòng:** trong `/admin`, mỗi phòng có nút **🗑 Xóa phòng**,
+  đầu danh sách có nút **🗑 Xóa tất cả các phòng**. Cả hai đều xác nhận
+  2 lần (bấm lần 1 hiện "Chắc chắn xóa?", bấm lần 2 mới xóa). Phòng đã xóa
+  thì không vào được nữa — người giữ link cũ mở ra sẽ thấy "phòng đã bị
+  xóa", mọi API của phòng đó trả 404.
 - **Admin xem:** danh sách phòng hiện rõ ID + link + tên người chơi (nếu đã
   vào) + trạng thái (chưa có người / đang chơi / đã xong) + tỉ số + chat cuối.
   Bấm vào 1 phòng xem bàn cờ live (poll 3s), lịch sử nước đi, chat với người
@@ -36,56 +43,52 @@ Lần đầu vào `/admin` chưa có mật khẩu thì trang sẽ cho **đặt m
 `data.json` trên máy chủ, không hardcode, không gửi qua chat.
 Các lần sau đăng nhập bằng mật khẩu đó (cookie httpOnly, hạn 7 ngày).
 Đổi mật khẩu trong trang admin sau khi đăng nhập. Quên mật khẩu thì xóa
-mục `admin` trong `data.json` trên Nodaroo rồi vào `/admin` đặt lại.
+mục `admin` trong `data.json` trên susu-02 (`/opt/caro-rooms/data.json`)
+rồi vào `/admin` đặt lại.
 
 ## Chạy
 
 ```sh
-PORT=8080 CARO_DATA=/home/container/caro/data.json node server.js
+PORT=18084 CARO_DATA=/opt/caro-rooms/data.json node server.js
 ```
 
 Chỉ dùng module có sẵn của Node.js, không cần `npm install`.
-Trên Nodaroo, `start-caro.sh` là supervisor: tự khởi động lại server nếu chết,
-tự chạy lại sau khi container restart (hook trong `/run.sh` đã gắn từ 07/12).
+Trên susu-02, service systemd `caro-rooms` chạy server (`Restart=always`).
 
-## Deploy
+## Deploy lên susu-02
 
 ```sh
-# Trên máy nhà xv (khi tunnel nodaroo-mcp đang sống):
-/home/xv/nodaroo-venv/bin/python /home/xv/caro-rooms/deploy.py
-# Hoặc để tự canh tunnel rồi deploy khi nó sống lại:
-setsid nohup /home/xv/caro-rooms/watch-deploy.sh >> /home/xv/caro-rooms/watch.log 2>&1 &
+# Trên máy susu-02 (qua MCP mcp2, script ~/workspace/mcp-server/mcp02_sh.sh):
+cd /opt/caro-rooms && git pull && systemctl restart caro-rooms
+systemctl status caro-rooms --no-pager | head -5
+curl -s http://127.0.0.1:18084/api/health
 ```
 
-`deploy.py` tự kiểm tra Node trên Nodaroo, thiếu thì tải Node v22 linux-x64
-về `/home/container/node`, đưa code lên, khởi động lại supervisor, kiểm tra
-health local + kiểm tra thật từ ngoài qua `https://caro.xv-ai.ggff.net/`.
+Code đẩy lên GitHub `aixuanvuong/caro-rooms` (nhánh main) bằng Git Database
+API (token qua connector, không push bằng git CLI vì token không đọc được).
 
-## Deploy tạm trên Render Free (từ 07/12/2026)
+## Deploy cũ (không dùng nữa)
 
-Vì Nodaroo đóng 30/12/2026 và tunnel đã sập, bản tạm chạy trên Render Free:
-repo GitHub `aixuanvuong/caro-rooms`, service `caro-rooms` (plan free,
-`render.yaml`, `package.json` → `node server.js`, nghe `process.env.PORT`).
-
-**Hạn chế của bản tạm (đã báo anh Vương):**
-- Render Free ngủ sau 15 phút không có traffic, lần vào đầu tiên phải chờ
-  ~1 phút để service dậy.
-- Render Free không có persistent disk: `data.json` (phòng, chat, mật khẩu
-  admin) chỉ tồn tại trong đời sống của instance, **mất khi service
-  restart/redeploy**. Muốn giữ dữ liệu lâu dài phải chuyển sang host có disk
-  bền (vd Oracle Always Free) hoặc database ngoài — chưa làm trong bản này.
+- Nodaroo (cổng 8080, tunnel `nodaroo-mcp`): máy đóng 30/12/2026, tunnel đã
+  sập từ 07/12/2026. Script `deploy.py` / `watch-deploy.sh` chỉ còn để tham
+  khảo — đừng chạy lại, watcher Nodaroo nên dừng để khỏi deploy nhầm.
+- Render Free: bản tạm 07/12/2026, dừng vì Render bắt thêm thẻ dù chọn gói
+  Free; không có service nào được tạo.
 
 `data.json` và các script deploy Nodaroo (`deploy.py`, `watch-deploy.sh`,
 `start-caro.sh`) không đẩy lên repo (xem `.gitignore`).
 
 ## API (tóm tắt)
 
-- `GET /api/rooms` — danh sách phòng công khai cho trang chủ khách (chỉ mã
-  phòng, tên người chơi, trạng thái, số nước, tỉ số, thời gian; không có chat
-  hay ghi chú admin)
+- `GET /api/rooms` — CHỈ ADMIN (từ 08/12/2026, chưa đăng nhập → 401).
+  Trang chủ đã trắng nên không còn danh sách phòng công khai.
 - `POST /api/rooms {name}` — ĐÃ TẮT (08/12/2026), trả `403 admin_only`;
   phòng mới chỉ admin tạo
 - `POST /api/admin/rooms {note}` — admin tạo phòng (cần đăng nhập)
+- `DELETE /api/admin/rooms/:code` — admin xóa 1 phòng + chat của nó
+  (cần đăng nhập; phòng không tồn tại → 404)
+- `DELETE /api/admin/rooms` — admin xóa TẤT CẢ các phòng (cần đăng nhập;
+  giao diện xác nhận 2 lần)
 - `GET /api/rooms/:code` — trạng thái phòng
 - `POST /api/rooms/:code/join {name}` — nhập tên 1 lần
 - `POST /api/rooms/:code/move {r,c}` — đánh 1 nước (server trả cả nước O của SUSU)

@@ -30,40 +30,17 @@ function stateTag(state) {
 }
 function roomLink(code) { return location.origin + '/room/' + code; }
 
-/* ---------------- trang chủ (chế độ khách) ----------------
- * Chỉ hiển thị danh sách các phòng để khách chọn 1 phòng vào chơi
- * Cờ Caro cùng bạn bè / với SUSU. Không có phần tạo phòng mới
- * (chỉ admin tạo trong /admin), không hiển thị phần admin. */
+/* ---------------- trang chủ ----------------
+ * Từ 08/12/2026, theo ý anh Vương: trang chủ `/` TRẮNG hoàn toàn, không
+ * còn nội dung gì cho khách (không danh sách phòng, không form tạo phòng,
+ * không link admin). Server đã trả trang trắng riêng cho `/` nên hàm này
+ * chỉ là lưới an toàn nếu trình duyệt còn cache index.html cũ: dọn sạch
+ * mọi thứ trên trang. Người chơi vào thẳng bằng link phòng /room/<code>,
+ * admin vào /admin. */
 function renderHome() {
-  app.innerHTML =
-    '<div class="topbar"><h1>Cờ Caro với SUSU 🥰</h1></div>' +
-    '<p class="sub">Bàn 15×15 — xếp đủ <b>5 quân</b> liên tiếp là thắng. Bạn cầm X đi trước, SUSU cầm O và chặn gắt lắm đó! Chọn 1 phòng dưới đây để vào chơi nhé.</p>' +
-    '<div id="guestRooms"><p class="sub">Đang tải danh sách phòng…</p></div>';
-
-  async function loadRooms() {
-    const box = document.getElementById('guestRooms');
-    if (!box) return;
-    try {
-      const d = await api('/api/rooms');
-      if (!d.rooms.length) {
-        box.innerHTML = '<div class="panel"><h2>Chưa có phòng nào 😢</h2>' +
-          '<p class="sub">Anh Vương chưa mở phòng nào. Bạn quay lại sau nhé!</p></div>';
-        return;
-      }
-      box.innerHTML = '<h2>Các phòng chơi (' + d.rooms.length + ')</h2>' + d.rooms.map(r =>
-        '<div class="room-item">' +
-        '<div class="row" style="justify-content:space-between"><span class="code">Phòng ' + esc(r.code) + '</span>' + stateTag(r.state) + '</div>' +
-        '<div style="margin-top:6px">👤 ' + esc(r.playerName || 'Chưa có người chơi') + ' · Thắng: bạn ' + r.scores.you + ' – SUSU ' + r.scores.susu + ' – hòa ' + r.scores.draw + '</div>' +
-        '<div class="muted">' + r.movesCount + ' nước đi · cập nhật ' + timeStr(r.updatedAt) + '</div>' +
-        '<div style="margin-top:10px"><a class="btn" href="/room/' + esc(r.code) + '">Vào phòng chơi →</a></div>' +
-        '</div>').join('');
-    } catch (_) {
-      box.innerHTML = '<div class="panel"><h2>Không tải được danh sách phòng 😢</h2>' +
-        '<p class="sub">Thử tải lại trang nhé.</p></div>';
-    }
-  }
-  loadRooms();
-  setInterval(loadRooms, 5000);
+  document.title = '';
+  document.body.style.background = '#fff';
+  app.innerHTML = '';
 }
 
 /* ---------------- bàn cờ dùng chung ---------------- */
@@ -112,7 +89,7 @@ let roomTimer = null;
 function renderRoom(code) {
   let room = null, thinking = false, joinedName = null;
   app.innerHTML =
-    '<div class="topbar"><h1>Phòng caro</h1><a href="/">← Về trang chủ</a></div>' +
+    '<div class="topbar"><h1>Phòng caro</h1></div>' +
     '<div id="roomBody"><p class="sub">Đang tải phòng…</p></div>';
   const body = document.getElementById('roomBody');
 
@@ -167,7 +144,7 @@ function renderRoom(code) {
       paint();
       loadChat();
     } catch (e) {
-      body.innerHTML = '<div class="panel"><h2>Không tìm thấy phòng 😢</h2><p class="sub">Link phòng có thể sai hoặc phòng đã bị xóa. Bạn kiểm tra lại link anh Vương gửi nhé.</p><a href="/">Về trang chủ</a></div>';
+      body.innerHTML = '<div class="panel"><h2>Không tìm thấy phòng 😢</h2><p class="sub">Link phòng có thể sai hoặc phòng đã bị xóa. Bạn kiểm tra lại link anh Vương gửi nhé.</p></div>';
       clearInterval(roomTimer);
     }
   }
@@ -342,22 +319,61 @@ async function renderAdmin() {
   });
 
   let detailCode = null, detailCells = null;
+  // Trạng thái "đã bấm 1 lần, chờ bấm lần 2 để xác nhận xóa" — giữ ngoài
+  // loadList để vòng tải lại mỗi 3s không làm mất xác nhận giữa chừng.
+  let deleteAllArmedAt = 0, deleteArmedCode = null, deleteArmedAt = 0;
+  const ARM_MS = 8000;
   async function loadList() {
     try {
       const d = await api('/api/admin/rooms');
       const list = document.getElementById('roomList');
       if (!d.rooms.length) { list.innerHTML = '<p class="sub">Chưa có phòng nào. Anh bấm “Tạo phòng mới” ở trên nhé.</p>'; return; }
-      list.innerHTML = '<h2>Danh sách phòng (' + d.rooms.length + ')</h2>' + d.rooms.map(r =>
-        '<div class="room-item" data-code="' + esc(r.code) + '">' +
+      const allArmed = Date.now() - deleteAllArmedAt < ARM_MS;
+      list.innerHTML = '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">' +
+        '<h2 style="margin:0">Danh sách phòng (' + d.rooms.length + ')</h2>' +
+        '<button class="btn danger small' + (allArmed ? ' armed' : '') + '" id="btnDeleteAll" type="button">' +
+        (allArmed ? '⚠️ Bấm lại để XÓA HẾT!' : '🗑 Xóa tất cả các phòng') + '</button></div>' + d.rooms.map(r => {
+        const armed = deleteArmedCode === r.code && Date.now() - deleteArmedAt < ARM_MS;
+        return '<div class="room-item" data-code="' + esc(r.code) + '">' +
         '<div class="row" style="justify-content:space-between"><span class="code">Phòng ' + esc(r.code) + '</span>' + stateTag(r.state) + '</div>' +
         '<div style="margin-top:6px">👤 ' + esc(r.playerName || 'chưa có người') + (r.note ? ' · 📝 ' + esc(r.note) : '') + ' · ' + esc(r.createdBy === 'admin' ? 'admin tạo' : 'tự tạo') + '</div>' +
         '<div class="muted">Thắng: bạn ' + r.scores.you + ' – SUSU ' + r.scores.susu + ' – hòa ' + r.scores.draw + ' · ' + r.movesCount + ' nước đi · cập nhật ' + timeStr(r.updatedAt) + '</div>' +
         (r.lastChatText ? '<div class="muted">💬 ' + esc(r.lastChatSender === 'admin' ? 'Bạn' : (r.playerName || 'Người chơi')) + ': ' + esc(r.lastChatText) + '</div>' : '') +
-        '<div class="link">' + esc(roomLink(r.code)) + ' <button class="btn ghost small" type="button" data-copy="' + esc(r.code) + '">Copy link</button></div>' +
-        '</div>').join('');
+        '<div class="link">' + esc(roomLink(r.code)) + ' <button class="btn ghost small" type="button" data-copy="' + esc(r.code) + '">Copy link</button> ' +
+        '<button class="btn danger small' + (armed ? ' armed' : '') + '" type="button" data-del="' + esc(r.code) + '">' + (armed ? 'Chắc chắn xóa?' : '🗑 Xóa phòng') + '</button></div>' +
+        '</div>';
+      }).join('');
+      document.getElementById('btnDeleteAll').addEventListener('click', async () => {
+        if (Date.now() - deleteAllArmedAt < ARM_MS) {
+          deleteAllArmedAt = 0;
+          try { await api('/api/admin/rooms', { method: 'DELETE' }); } catch (_) {}
+          detailCode = null; detailCells = null;
+          const det = document.getElementById('roomDetail'); if (det) det.innerHTML = '';
+          loadList();
+        } else {
+          deleteAllArmedAt = Date.now();
+          loadList();
+        }
+      });
       list.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', (e) => {
         e.stopPropagation();
         navigator.clipboard.writeText(roomLink(btn.getAttribute('data-copy'))).then(() => { btn.textContent = 'Đã copy ✓'; setTimeout(() => { btn.textContent = 'Copy link'; }, 1500); });
+      }));
+      list.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const code = btn.getAttribute('data-del');
+        if (deleteArmedCode === code && Date.now() - deleteArmedAt < ARM_MS) {
+          deleteArmedCode = null; deleteArmedAt = 0;
+          try { await api('/api/admin/rooms/' + code, { method: 'DELETE' }); } catch (_) {}
+          if (detailCode === code) {
+            detailCode = null; detailCells = null;
+            const det = document.getElementById('roomDetail'); if (det) det.innerHTML = '';
+          }
+          loadList();
+        } else {
+          deleteArmedCode = code; deleteArmedAt = Date.now();
+          loadList();
+        }
       }));
       list.querySelectorAll('.room-item').forEach(el => el.addEventListener('click', () => openDetail(el.getAttribute('data-code'))));
     } catch (_) {}

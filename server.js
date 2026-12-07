@@ -107,6 +107,24 @@ function publicRoom(room) {
   };
 }
 
+/* Danh sách phòng cho admin (kèm ghi chú + tin chat cuối). */
+function adminRoomsList() {
+  return Object.values(data.rooms)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .map(r => {
+      const chat = data.chats[r.code] || [];
+      const last = chat[chat.length - 1];
+      return {
+        code: r.code, note: r.note, createdBy: r.createdBy, playerName: r.playerName,
+        state: roomState(r), winner: r.winner, scores: r.scores,
+        movesCount: r.moves.length, createdAt: r.createdAt, updatedAt: r.updatedAt,
+        lastChatAt: last ? last.ts : null,
+        lastChatText: last ? last.text.slice(0, 80) : null,
+        lastChatSender: last ? last.sender : null,
+      };
+    });
+}
+
 /* AI: nạp lại toàn bộ nước của phòng vào engine rồi cho engine chọn nước. */
 function computeAiMove(room) {
   engine.resetEngine();
@@ -297,21 +315,31 @@ async function handleApi(req, res, pathname) {
   // GET /api/admin/rooms — danh sách phòng cho admin
   if (req.method === 'GET' && pathname === '/api/admin/rooms') {
     if (!isAdmin) return sendJson(res, 401, { error: 'need_login' });
-    const list = Object.values(data.rooms)
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .map(r => {
-        const chat = data.chats[r.code] || [];
-        const last = chat[chat.length - 1];
-        return {
-          code: r.code, note: r.note, createdBy: r.createdBy, playerName: r.playerName,
-          state: roomState(r), winner: r.winner, scores: r.scores,
-          movesCount: r.moves.length, createdAt: r.createdAt, updatedAt: r.updatedAt,
-          lastChatAt: last ? last.ts : null,
-          lastChatText: last ? last.text.slice(0, 80) : null,
-          lastChatSender: last ? last.sender : null,
-        };
-      });
-    return sendJson(res, 200, { rooms: list });
+    return sendJson(res, 200, { rooms: adminRoomsList() });
+  }
+
+  // DELETE /api/admin/rooms/:code — admin xóa 1 phòng (kèm toàn bộ chat
+  // của phòng đó). Phòng đã xóa thì không vào được nữa: mọi API của phòng
+  // đó trả 404, trang /room/<code> hiện "phòng đã bị xóa".
+  if (req.method === 'DELETE' && parts[0] === 'api' && parts[1] === 'admin' && parts[2] === 'rooms' && parts[3]) {
+    if (!isAdmin) return sendJson(res, 401, { error: 'need_login' });
+    const code = parts[3];
+    if (!data.rooms[code]) return sendJson(res, 404, { error: 'room_not_found' });
+    delete data.rooms[code];
+    delete data.chats[code];
+    saveData();
+    return sendJson(res, 200, { ok: true, code, deleted: 1 });
+  }
+
+  // DELETE /api/admin/rooms — admin xóa TẤT CẢ các phòng (kèm chat).
+  // Giao diện yêu cầu xác nhận 2 lần trước khi gọi.
+  if (req.method === 'DELETE' && pathname === '/api/admin/rooms') {
+    if (!isAdmin) return sendJson(res, 401, { error: 'need_login' });
+    const n = Object.keys(data.rooms).length;
+    data.rooms = {};
+    data.chats = {};
+    saveData();
+    return sendJson(res, 200, { ok: true, deleted: n });
   }
 
   // GET /api/admin/rooms/:code — admin xem 1 phòng (kèm chat)
@@ -322,20 +350,12 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, Object.assign(publicRoom(room), { note: room.note, chat: (data.chats[room.code] || []).slice(-100) }));
   }
 
-  // GET /api/rooms — danh sách phòng CÔNG KHAI cho trang chủ khách.
-  // Chỉ trả trường an toàn: mã phòng, tên người chơi, trạng thái, số nước,
-  // người thắng, thời gian tạo/cập nhật. KHÔNG trả chat, ghi chú admin,
-  // mật khẩu hay danh sách admin.
+  // GET /api/rooms — TỪ 08/12/2026: chỉ admin mới xem được (chưa đăng
+  // nhập → 401). Trang chủ `/` đã là trang trắng, không còn danh sách
+  // phòng công khai nữa; người chơi vào thẳng bằng link phòng /room/<code>.
   if (req.method === 'GET' && pathname === '/api/rooms') {
-    const order = { playing: 0, empty: 1, done: 2 };
-    const list = Object.values(data.rooms)
-      .map(r => ({
-        code: r.code, playerName: r.playerName, state: roomState(r),
-        winner: r.winner, movesCount: r.moves.length,
-        scores: r.scores, createdAt: r.createdAt, updatedAt: r.updatedAt,
-      }))
-      .sort((a, b) => (order[a.state] - order[b.state]) || (b.updatedAt - a.updatedAt));
-    return sendJson(res, 200, { rooms: list });
+    if (!isAdmin) return sendJson(res, 401, { error: 'need_login' });
+    return sendJson(res, 200, { rooms: adminRoomsList() });
   }
 
   // POST /api/rooms — tự tạo phòng: ĐÃ TẮT từ 08/12/2026.
@@ -462,8 +482,18 @@ const server = http.createServer(async (req, res) => {
       await handleApi(req, res, pathname);
       return;
     }
-    // SPA: /, /room/<code>, /admin đều trả index.html
-    if (pathname === '/' || pathname === '/admin' || pathname.startsWith('/room/')) {
+    // Trang chủ `/`: TRẮNG hoàn toàn (từ 08/12/2026, theo ý anh Vương).
+    // Khách không thấy gì ở trang chủ — chỉ admin truy cập được /admin,
+    // người chơi vào thẳng phòng bằng link /room/<code> do admin gửi.
+    if (pathname === '/') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+      return res.end('<!doctype html><html lang="vi"><head><meta charset="utf-8">' +
+        '<meta name="viewport" content="width=device-width, initial-scale=1"><title></title>' +
+        '<style>html,body{margin:0;padding:0;background:#fff;height:100%}</style>' +
+        '</head><body></body></html>');
+    }
+    // SPA: /room/<code>, /admin đều trả index.html
+    if (pathname === '/admin' || pathname.startsWith('/room/')) {
       return sendFile(res, path.join(PUBLIC_DIR, 'index.html'), MIME['.html']);
     }
     const filePath = path.join(PUBLIC_DIR, pathname);

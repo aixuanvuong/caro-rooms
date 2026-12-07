@@ -36,6 +36,7 @@ input:focus, textarea:focus { outline: none; border-color: var(--accent); }
 }
 .btn.ghost { background: transparent; color: var(--ink); border-color: var(--line); }
 .btn.danger { background: transparent; color: var(--danger); border-color: var(--danger); }
+.btn.danger.armed { background: var(--danger); color: #fff; border-color: var(--danger); }
 .btn:disabled { opacity: .45; cursor: default; }
 .btn.small { min-height: 38px; padding: 8px 16px; font-size: 14px; }
 .err { color: var(--danger); font-size: 14px; min-height: 20px; margin: 8px 0 0; }
