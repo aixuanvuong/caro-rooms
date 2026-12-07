@@ -9,10 +9,14 @@ tunnel `nodaroo-mcp`, DNS CNAME `caro` đã thêm).
   1 phòng với ID ngẫu nhiên 6 ký tự, kèm link đầy đủ
   `https://caro.xv-ai.ggff.net/room/<id>` để copy gửi cho 1 người.
   Có thể ghi chú "gửi cho ai" (chỉ admin thấy).
+- **Trang chủ khách (`/`):** chỉ hiển thị danh sách các phòng (mã phòng, tên
+  người chơi, trạng thái, số nước, nút "Vào phòng chơi"). Phòng đang chơi lên
+  trước, phòng chưa có người tiếp theo, phòng đã xong xuống dưới. Không có
+  phần tạo phòng mới, không hiển thị phần admin trên trang chủ.
 - **Người được chia sẻ:** mở link phòng là vào thẳng phòng đó, nhập tên 1 lần
   để hiển thị trong phòng, rồi đấu với SUSU. Không cần tự tạo phòng.
-- **Tự tạo phòng (dự phòng):** người lạ vào trang chủ `/` không có link phòng
-  thì nhập tên để tự tạo 1 phòng mới cho mình.
+- **Tạo phòng mới — chỉ admin:** từ 08/12/2026, `POST /api/rooms` (tự tạo
+  phòng) đã tắt, trả `403 admin_only`. Phòng mới chỉ admin tạo trong `/admin`.
 - **Admin xem:** danh sách phòng hiện rõ ID + link + tên người chơi (nếu đã
   vào) + trạng thái (chưa có người / đang chơi / đã xong) + tỉ số + chat cuối.
   Bấm vào 1 phòng xem bàn cờ live (poll 3s), lịch sử nước đi, chat với người
@@ -76,7 +80,11 @@ repo GitHub `aixuanvuong/caro-rooms`, service `caro-rooms` (plan free,
 
 ## API (tóm tắt)
 
-- `POST /api/rooms {name}` — tự tạo phòng
+- `GET /api/rooms` — danh sách phòng công khai cho trang chủ khách (chỉ mã
+  phòng, tên người chơi, trạng thái, số nước, tỉ số, thời gian; không có chat
+  hay ghi chú admin)
+- `POST /api/rooms {name}` — ĐÃ TẮT (08/12/2026), trả `403 admin_only`;
+  phòng mới chỉ admin tạo
 - `POST /api/admin/rooms {note}` — admin tạo phòng (cần đăng nhập)
 - `GET /api/rooms/:code` — trạng thái phòng
 - `POST /api/rooms/:code/join {name}` — nhập tên 1 lần

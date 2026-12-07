@@ -30,30 +30,40 @@ function stateTag(state) {
 }
 function roomLink(code) { return location.origin + '/room/' + code; }
 
-/* ---------------- trang chủ ---------------- */
+/* ---------------- trang chủ (chế độ khách) ----------------
+ * Chỉ hiển thị danh sách các phòng để khách chọn 1 phòng vào chơi
+ * Cờ Caro cùng bạn bè / với SUSU. Không có phần tạo phòng mới
+ * (chỉ admin tạo trong /admin), không hiển thị phần admin. */
 function renderHome() {
   app.innerHTML =
-    '<div class="topbar"><h1>Cờ Caro với SUSU 🥰</h1><a href="/admin">Trang admin</a></div>' +
-    '<p class="sub">Bàn 15×15 — xếp đủ <b>5 quân</b> liên tiếp là thắng. Bạn cầm X đi trước, SUSU cầm O và chặn gắt lắm đó!</p>' +
-    '<div class="panel"><h2>Bạn được chia sẻ link phòng?</h2>' +
-    '<p class="sub">Mở đúng link phòng anh Vương gửi cho bạn (dạng ' + esc(location.origin) + '/room/abc123) là vào thẳng phòng đó chơi với SUSU, không cần tạo gì thêm.</p></div>' +
-    '<div class="panel"><h2>Hoặc tự tạo phòng mới cho mình</h2>' +
-    '<p class="sub">Nhập tên của bạn, hệ thống sẽ cấp 1 phòng riêng chỉ bạn đấu với SUSU.</p>' +
-    '<form id="selfForm"><div class="row"><input type="text" id="selfName" maxlength="30" placeholder="Tên của bạn, vd: Lan" autocomplete="off" style="flex:1;min-width:200px" />' +
-    '<button class="btn" type="submit">Tạo phòng của tôi</button></div>' +
-    '<p class="err" id="selfErr"></p></form></div>' +
-    '<p class="muted">Mỗi phòng là 1 ván riêng với SUSU. Anh Vương (admin) có thể xem phòng và nhắn tin với bạn trong ô chat của phòng.</p>';
-  document.getElementById('selfForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const name = document.getElementById('selfName').value.trim();
-    const err = document.getElementById('selfErr');
-    if (!name) { err.textContent = 'Bạn nhập tên đã nhé.'; return; }
-    err.textContent = '';
+    '<div class="topbar"><h1>Cờ Caro với SUSU 🥰</h1></div>' +
+    '<p class="sub">Bàn 15×15 — xếp đủ <b>5 quân</b> liên tiếp là thắng. Bạn cầm X đi trước, SUSU cầm O và chặn gắt lắm đó! Chọn 1 phòng dưới đây để vào chơi nhé.</p>' +
+    '<div id="guestRooms"><p class="sub">Đang tải danh sách phòng…</p></div>';
+
+  async function loadRooms() {
+    const box = document.getElementById('guestRooms');
+    if (!box) return;
     try {
-      const r = await api('/api/rooms', { method: 'POST', body: JSON.stringify({ name }) });
-      location.href = '/room/' + r.code;
-    } catch (ex) { err.textContent = 'Không tạo được phòng, thử lại nhé. (' + esc(ex.message) + ')'; }
-  });
+      const d = await api('/api/rooms');
+      if (!d.rooms.length) {
+        box.innerHTML = '<div class="panel"><h2>Chưa có phòng nào 😢</h2>' +
+          '<p class="sub">Anh Vương chưa mở phòng nào. Bạn quay lại sau nhé!</p></div>';
+        return;
+      }
+      box.innerHTML = '<h2>Các phòng chơi (' + d.rooms.length + ')</h2>' + d.rooms.map(r =>
+        '<div class="room-item">' +
+        '<div class="row" style="justify-content:space-between"><span class="code">Phòng ' + esc(r.code) + '</span>' + stateTag(r.state) + '</div>' +
+        '<div style="margin-top:6px">👤 ' + esc(r.playerName || 'Chưa có người chơi') + ' · Thắng: bạn ' + r.scores.you + ' – SUSU ' + r.scores.susu + ' – hòa ' + r.scores.draw + '</div>' +
+        '<div class="muted">' + r.movesCount + ' nước đi · cập nhật ' + timeStr(r.updatedAt) + '</div>' +
+        '<div style="margin-top:10px"><a class="btn" href="/room/' + esc(r.code) + '">Vào phòng chơi →</a></div>' +
+        '</div>').join('');
+    } catch (_) {
+      box.innerHTML = '<div class="panel"><h2>Không tải được danh sách phòng 😢</h2>' +
+        '<p class="sub">Thử tải lại trang nhé.</p></div>';
+    }
+  }
+  loadRooms();
+  setInterval(loadRooms, 5000);
 }
 
 /* ---------------- bàn cờ dùng chung ---------------- */

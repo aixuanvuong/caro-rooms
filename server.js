@@ -322,15 +322,26 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, Object.assign(publicRoom(room), { note: room.note, chat: (data.chats[room.code] || []).slice(-100) }));
   }
 
-  // POST /api/rooms — người lạ tự tạo phòng (phương án dự phòng)
+  // GET /api/rooms — danh sách phòng CÔNG KHAI cho trang chủ khách.
+  // Chỉ trả trường an toàn: mã phòng, tên người chơi, trạng thái, số nước,
+  // người thắng, thời gian tạo/cập nhật. KHÔNG trả chat, ghi chú admin,
+  // mật khẩu hay danh sách admin.
+  if (req.method === 'GET' && pathname === '/api/rooms') {
+    const order = { playing: 0, empty: 1, done: 2 };
+    const list = Object.values(data.rooms)
+      .map(r => ({
+        code: r.code, playerName: r.playerName, state: roomState(r),
+        winner: r.winner, movesCount: r.moves.length,
+        scores: r.scores, createdAt: r.createdAt, updatedAt: r.updatedAt,
+      }))
+      .sort((a, b) => (order[a.state] - order[b.state]) || (b.updatedAt - a.updatedAt));
+    return sendJson(res, 200, { rooms: list });
+  }
+
+  // POST /api/rooms — tự tạo phòng: ĐÃ TẮT từ 08/12/2026.
+  // Trang chủ khách chỉ hiển thị các phòng; phòng mới chỉ admin tạo trong /admin.
   if (req.method === 'POST' && pathname === '/api/rooms') {
-    if (!rateLimit('selfroom:' + ip, 10, 60000)) return sendJson(res, 429, { error: 'too_fast' });
-    const body = await readBody(req);
-    const name = cleanName(body.name);
-    if (!name) return sendJson(res, 400, { error: 'name_required' });
-    const room = newRoom({ createdBy: 'self', playerName: name, note: '' });
-    saveData();
-    return sendJson(res, 200, { code: room.code });
+    return sendJson(res, 403, { error: 'admin_only' });
   }
 
   // Các route /api/rooms/:code...
