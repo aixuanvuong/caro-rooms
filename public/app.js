@@ -1,0 +1,429 @@
+'use strict';
+/* Client cho hệ phòng Cờ Caro. Mọi nội dung người dùng nhập (tên, chat)
+ * đều được chèn bằng textContent / escapeHtml, không dùng innerHTML trực tiếp. */
+const app = document.getElementById('app');
+const N = 15;
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function timeStr(ts) {
+  if (!ts) return '—';
+  return new Date(ts).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+async function api(path, opts) {
+  const res = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts || {}));
+  let data = {};
+  try { data = await res.json(); } catch (_) {}
+  if (!res.ok) {
+    const e = new Error(data.error || ('http_' + res.status));
+    e.status = res.status; e.data = data;
+    throw e;
+  }
+  return data;
+}
+function stateLabel(state) {
+  return state === 'empty' ? 'Chưa có người' : state === 'playing' ? 'Đang chơi' : 'Đã xong';
+}
+function stateTag(state) {
+  return '<span class="tag ' + state + '">' + stateLabel(state) + '</span>';
+}
+function roomLink(code) { return location.origin + '/room/' + code; }
+
+/* ---------------- trang chủ ---------------- */
+function renderHome() {
+  app.innerHTML =
+    '<div class="topbar"><h1>Cờ Caro với SUSU 🥰</h1><a href="/admin">Trang admin</a></div>' +
+    '<p class="sub">Bàn 15×15 — xếp đủ <b>5 quân</b> liên tiếp là thắng. Bạn cầm X đi trước, SUSU cầm O và chặn gắt lắm đó!</p>' +
+    '<div class="panel"><h2>Bạn được chia sẻ link phòng?</h2>' +
+    '<p class="sub">Mở đúng link phòng anh Vương gửi cho bạn (dạng ' + esc(location.origin) + '/room/abc123) là vào thẳng phòng đó chơi với SUSU, không cần tạo gì thêm.</p></div>' +
+    '<div class="panel"><h2>Hoặc tự tạo phòng mới cho mình</h2>' +
+    '<p class="sub">Nhập tên của bạn, hệ thống sẽ cấp 1 phòng riêng chỉ bạn đấu với SUSU.</p>' +
+    '<form id="selfForm"><div class="row"><input type="text" id="selfName" maxlength="30" placeholder="Tên của bạn, vd: Lan" autocomplete="off" style="flex:1;min-width:200px" />' +
+    '<button class="btn" type="submit">Tạo phòng của tôi</button></div>' +
+    '<p class="err" id="selfErr"></p></form></div>' +
+    '<p class="muted">Mỗi phòng là 1 ván riêng với SUSU. Anh Vương (admin) có thể xem phòng và nhắn tin với bạn trong ô chat của phòng.</p>';
+  document.getElementById('selfForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = document.getElementById('selfName').value.trim();
+    const err = document.getElementById('selfErr');
+    if (!name) { err.textContent = 'Bạn nhập tên đã nhé.'; return; }
+    err.textContent = '';
+    try {
+      const r = await api('/api/rooms', { method: 'POST', body: JSON.stringify({ name }) });
+      location.href = '/room/' + r.code;
+    } catch (ex) { err.textContent = 'Không tạo được phòng, thử lại nhé. (' + esc(ex.message) + ')'; }
+  });
+}
+
+/* ---------------- bàn cờ dùng chung ---------------- */
+function buildBoard(container, onCell) {
+  container.innerHTML = '';
+  const cells = [];
+  for (let i = 0; i < N * N; i++) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'cell';
+    b.setAttribute('aria-label', 'Hàng ' + (Math.floor(i / N) + 1) + ' cột ' + (i % N + 1));
+    b.innerHTML = '<span class="mark"><i></i><i></i></span>';
+    if (onCell) b.addEventListener('click', () => onCell(Math.floor(i / N), i % N));
+    container.appendChild(b);
+    cells.push(b);
+  }
+  return cells;
+}
+function renderBoard(cells, room, canPlay) {
+  const winSet = new Set(room.winLine || []);
+  for (let i = 0; i < N * N; i++) {
+    const el = cells[i];
+    el.classList.remove('x', 'o', 'filled', 'last', 'win');
+    if (room.board[i] === 1) el.classList.add('x', 'filled');
+    else if (room.board[i] === 2) el.classList.add('o', 'filled');
+    if (room.lastMove === i) el.classList.add('last');
+    if (winSet.has(i)) el.classList.add('win');
+  }
+  const boardEl = cells[0].parentElement;
+  boardEl.classList.toggle('human-turn', !!canPlay);
+}
+function statusText(room) {
+  if (room.winner === 'X') return 'Bạn thắng rồi! 🎉 Năm quân X thẳng hàng — SUSU thua tâm phục khẩu phục!';
+  if (room.winner === 'O') return 'SUSU thắng ván này 😎 Chơi lại ván nữa để phục thù nhé!';
+  if (room.winner === 'draw') return 'Hòa rồi! Bàn cờ kín mít mà không ai thắng 🤝';
+  return 'Tới lượt bạn — đặt quân X nhé! ✨';
+}
+function movesText(room) {
+  if (!room.moves.length) return 'Chưa có nước đi nào.';
+  return room.moves.map((m, i) => '#' + (i + 1) + ' ' + (m.player === 1 ? 'X' : 'O') +
+    ' (' + (m.r + 1) + ',' + (m.c + 1) + ')').join(' · ');
+}
+
+/* ---------------- phòng chơi ---------------- */
+let roomTimer = null;
+function renderRoom(code) {
+  let room = null, thinking = false, joinedName = null;
+  app.innerHTML =
+    '<div class="topbar"><h1>Phòng caro</h1><a href="/">← Về trang chủ</a></div>' +
+    '<div id="roomBody"><p class="sub">Đang tải phòng…</p></div>';
+  const body = document.getElementById('roomBody');
+
+  function roomViewHtml() {
+    return '<div class="room-grid">' +
+      '<aside class="panel"><h2>' + esc(room.playerName || 'Phòng ' + code) + ' đấu với SUSU 🥰</h2>' +
+      '<p class="sub">Mã phòng: <b>' + esc(code) + '</b></p>' +
+      '<div class="players">' +
+      '<div class="player you active" id="cardYou"><div class="who">' + esc(room.playerName || 'Bạn') + '</div><div class="mark-big">X</div><div class="wins">Thắng <b id="scoreYou">0</b></div></div>' +
+      '<div class="player susu" id="cardSusu"><div class="who">SUSU</div><div class="mark-big">O</div><div class="wins">Thắng <b id="scoreSusu">0</b></div></div>' +
+      '</div>' +
+      '<p class="status" id="status"></p>' +
+      '<p class="muted">Hòa: <span id="scoreDraw">0</span> ván · ' + stateLabel(room.state) + '</p>' +
+      '<div class="controls" style="justify-content:flex-start;margin-top:12px">' +
+      '<button class="btn small" id="btnNew" type="button">Ván mới</button>' +
+      '<button class="btn ghost small" id="btnUndo" type="button">Đi lại</button></div>' +
+      '</aside>' +
+      '<section class="board-col"><div class="board-frame"><div class="board" id="board"></div></div>' +
+      '<div class="panel chat" style="width:100%;margin-bottom:0"><h2>Chat với anh Vương 💬</h2>' +
+      '<div class="chat-log" id="chatLog"><p class="muted">Chưa có tin nhắn nào. Anh Vương có thể nhắn với bạn ở đây bất cứ lúc nào.</p></div>' +
+      '<form class="chat-form" id="chatForm"><input type="text" id="chatInput" maxlength="500" placeholder="Nhắn gì đó…" autocomplete="off" /><button class="btn" type="submit">Gửi</button></form>' +
+      '</div></section></div>';
+  }
+
+  let cells = null, chatLoaded = false;
+  async function refresh() {
+    try {
+      const r = await api('/api/rooms/' + code);
+      room = r;
+      if (!room.playerName) { renderJoin(); return; }
+      if (!cells) {
+        body.innerHTML = roomViewHtml();
+        cells = buildBoard(document.getElementById('board'), onCell);
+        document.getElementById('btnNew').addEventListener('click', async () => {
+          if (thinking) return;
+          room = await api('/api/rooms/' + code + '/new', { method: 'POST' });
+          paint();
+        });
+        document.getElementById('btnUndo').addEventListener('click', async () => {
+          if (thinking) return;
+          try { room = await api('/api/rooms/' + code + '/undo', { method: 'POST' }); paint(); } catch (_) {}
+        });
+        document.getElementById('chatForm').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const inp = document.getElementById('chatInput');
+          const text = inp.value.trim();
+          if (!text) return;
+          inp.value = '';
+          try { await api('/api/rooms/' + code + '/chat', { method: 'POST', body: JSON.stringify({ sender: 'player', text }) }); loadChat(); } catch (_) {}
+        });
+      }
+      paint();
+      loadChat();
+    } catch (e) {
+      body.innerHTML = '<div class="panel"><h2>Không tìm thấy phòng 😢</h2><p class="sub">Link phòng có thể sai hoặc phòng đã bị xóa. Bạn kiểm tra lại link anh Vương gửi nhé.</p><a href="/">Về trang chủ</a></div>';
+      clearInterval(roomTimer);
+    }
+  }
+  function paint() {
+    if (!cells || !room) return;
+    const canPlay = !room.winner && !thinking;
+    renderBoard(cells, room, canPlay);
+    document.getElementById('status').textContent = thinking ? 'SUSU đang nghĩ…' : statusText(room);
+    document.getElementById('scoreYou').textContent = room.scores.you;
+    document.getElementById('scoreSusu').textContent = room.scores.susu;
+    document.getElementById('scoreDraw').textContent = room.scores.draw;
+    document.getElementById('btnUndo').disabled = thinking || !room.moves.length;
+    document.getElementById('cardYou').classList.toggle('active', canPlay);
+    document.getElementById('cardSusu').classList.toggle('active', thinking);
+  }
+  async function onCell(r, c) {
+    if (!room || thinking || room.winner || room.board[r * N + c] !== 0) return;
+    thinking = true; paint();
+    try {
+      room = await api('/api/rooms/' + code + '/move', { method: 'POST', body: JSON.stringify({ r, c }) });
+    } catch (e) {
+      if (e.data && e.data.room) room = e.data.room;
+    }
+    thinking = false; paint();
+  }
+  async function loadChat() {
+    try {
+      const d = await api('/api/rooms/' + code + '/chat');
+      const log = document.getElementById('chatLog');
+      if (!log) return;
+      if (!d.messages.length) { if (!chatLoaded) log.innerHTML = '<p class="muted">Chưa có tin nhắn nào.</p>'; }
+      else {
+        log.innerHTML = '';
+        for (const m of d.messages) {
+          const div = document.createElement('div');
+          div.className = 'chat-msg' + (m.sender === 'player' ? ' mine' : ' admin');
+          const meta = document.createElement('div');
+          meta.className = 'meta';
+          meta.textContent = m.name + ' · ' + timeStr(m.ts);
+          const txt = document.createElement('div');
+          txt.textContent = m.text;
+          div.appendChild(meta); div.appendChild(txt);
+          log.appendChild(div);
+        }
+        log.scrollTop = log.scrollHeight;
+      }
+      chatLoaded = true;
+    } catch (_) {}
+  }
+  function renderJoin() {
+    clearInterval(roomTimer);
+    body.innerHTML = '<div class="panel"><h2>Chào bạn, đây là phòng đấu với SUSU 🥰</h2>' +
+      '<p class="sub">Nhập tên của bạn 1 lần để hiển thị trong phòng (anh Vương sẽ thấy tên này). Sau đó bạn cầm X đi trước, SUSU cầm O.</p>' +
+      '<form id="joinForm"><div class="row"><input type="text" id="joinName" maxlength="30" placeholder="Tên của bạn, vd: Lan" autocomplete="off" style="flex:1;min-width:200px" />' +
+      '<button class="btn" type="submit">Vào phòng chơi</button></div><p class="err" id="joinErr"></p></form></div>';
+    document.getElementById('joinForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = document.getElementById('joinName').value.trim();
+      const err = document.getElementById('joinErr');
+      if (!name) { err.textContent = 'Bạn nhập tên đã nhé.'; return; }
+      try {
+        room = await api('/api/rooms/' + code + '/join', { method: 'POST', body: JSON.stringify({ name }) });
+        cells = null; chatLoaded = false;
+        body.innerHTML = roomViewHtml();
+        cells = buildBoard(document.getElementById('board'), onCell);
+        wireRoomButtons();
+        paint(); loadChat();
+        roomTimer = setInterval(refresh, 2000);
+      } catch (ex) { err.textContent = 'Không vào được phòng, thử lại nhé. (' + esc(ex.message) + ')'; }
+    });
+    function wireRoomButtons() {
+      document.getElementById('btnNew').addEventListener('click', async () => {
+        if (thinking) return;
+        room = await api('/api/rooms/' + code + '/new', { method: 'POST' });
+        paint();
+      });
+      document.getElementById('btnUndo').addEventListener('click', async () => {
+        if (thinking) return;
+        try { room = await api('/api/rooms/' + code + '/undo', { method: 'POST' }); paint(); } catch (_) {}
+      });
+      document.getElementById('chatForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const inp = document.getElementById('chatInput');
+        const text = inp.value.trim();
+        if (!text) return;
+        inp.value = '';
+        try { await api('/api/rooms/' + code + '/chat', { method: 'POST', body: JSON.stringify({ sender: 'player', text }) }); loadChat(); } catch (_) {}
+      });
+    }
+  }
+  refresh();
+  roomTimer = setInterval(refresh, 2000);
+}
+
+/* ---------------- admin ---------------- */
+let adminTimer = null;
+async function renderAdmin() {
+  clearInterval(adminTimer);
+  let me;
+  try { me = await api('/api/admin/me'); }
+  catch (_) { app.innerHTML = '<p class="sub">Không kết nối được máy chủ, thử tải lại trang nhé.</p>'; return; }
+
+  if (me.setupNeeded) {
+    app.innerHTML = '<div class="topbar"><h1>Admin — đặt mật khẩu lần đầu 🔐</h1><a href="/">← Về trang chủ</a></div>' +
+      '<div class="panel"><p class="sub">Đây là lần đầu mở trang admin, anh đặt 1 mật khẩu riêng (từ 6 ký tự). Mật khẩu chỉ lưu dạng mã băm trên máy chủ, không ai đọc được. Nhớ mật khẩu này nhé, mất là phải xóa tay trên máy chủ mới đặt lại được.</p>' +
+      '<form id="setupForm"><div class="row" style="flex-direction:column;align-items:stretch">' +
+      '<input type="password" id="pw1" placeholder="Mật khẩu mới" autocomplete="new-password" />' +
+      '<input type="password" id="pw2" placeholder="Nhập lại mật khẩu" autocomplete="new-password" />' +
+      '<button class="btn" type="submit">Đặt mật khẩu</button></div><p class="err" id="setupErr"></p></form></div>';
+    document.getElementById('setupForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const a = document.getElementById('pw1').value, b = document.getElementById('pw2').value;
+      const err = document.getElementById('setupErr');
+      if (a.length < 6) { err.textContent = 'Mật khẩu ít nhất 6 ký tự nhé anh.'; return; }
+      if (a !== b) { err.textContent = 'Hai lần nhập chưa khớp.'; return; }
+      try { await api('/api/admin/setup', { method: 'POST', body: JSON.stringify({ password: a, confirm: b }) }); renderAdmin(); }
+      catch (ex) { err.textContent = 'Không đặt được mật khẩu. (' + esc(ex.message) + ')'; }
+    });
+    return;
+  }
+
+  if (!me.loggedIn) {
+    app.innerHTML = '<div class="topbar"><h1>Admin — đăng nhập 🔐</h1><a href="/">← Về trang chủ</a></div>' +
+      '<div class="panel"><form id="loginForm"><div class="row" style="flex-direction:column;align-items:stretch">' +
+      '<input type="password" id="pw" placeholder="Mật khẩu admin" autocomplete="current-password" />' +
+      '<button class="btn" type="submit">Đăng nhập</button></div><p class="err" id="loginErr"></p></form></div>';
+    document.getElementById('loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = document.getElementById('loginErr');
+      try { await api('/api/admin/login', { method: 'POST', body: JSON.stringify({ password: document.getElementById('pw').value }) }); renderAdmin(); }
+      catch (_) { err.textContent = 'Sai mật khẩu rồi anh ơi, thử lại nhé.'; }
+    });
+    return;
+  }
+
+  // Dashboard
+  app.innerHTML = '<div class="topbar"><h1>Admin — các phòng chơi 👑</h1><div class="row"><a href="/">Trang chủ</a><button class="btn ghost small" id="btnLogout" type="button">Đăng xuất</button></div></div>' +
+    '<div class="panel"><h2>Tạo phòng mới</h2>' +
+    '<p class="sub">Mỗi lần bấm là 1 phòng mới với ID ngẫu nhiên, anh copy link gửi cho 1 người. Ghi chú để nhớ phòng này gửi cho ai (chỉ anh thấy).</p>' +
+    '<form id="mkForm"><div class="row"><input type="text" id="mkNote" maxlength="60" placeholder="Ghi chú: gửi cho ai? (vd: Lan)" style="flex:1;min-width:200px" />' +
+    '<button class="btn" type="submit">＋ Tạo phòng mới</button></div><p class="err" id="mkErr"></p><p class="ok-msg" id="mkOk"></p></form></div>' +
+    '<div id="roomList"><p class="sub">Đang tải danh sách phòng…</p></div>' +
+    '<div class="panel"><h2>Đổi mật khẩu admin</h2>' +
+    '<form id="chgForm"><div class="row" style="flex-direction:column;align-items:stretch">' +
+    '<input type="password" id="oldPw" placeholder="Mật khẩu hiện tại" autocomplete="current-password" />' +
+    '<input type="password" id="newPw" placeholder="Mật khẩu mới (từ 6 ký tự)" autocomplete="new-password" />' +
+    '<button class="btn ghost" type="submit">Đổi mật khẩu</button></div><p class="err" id="chgErr"></p><p class="ok-msg" id="chgOk"></p></form></div>' +
+    '<div id="roomDetail"></div>';
+
+  document.getElementById('btnLogout').addEventListener('click', async () => {
+    await api('/api/admin/logout', { method: 'POST' }); renderAdmin();
+  });
+  document.getElementById('mkForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const note = document.getElementById('mkNote').value.trim();
+    try {
+      const r = await api('/api/admin/rooms', { method: 'POST', body: JSON.stringify({ note }) });
+      document.getElementById('mkNote').value = '';
+      document.getElementById('mkOk').textContent = 'Đã tạo phòng ' + r.code + ' — link: ' + roomLink(r.code);
+      document.getElementById('mkErr').textContent = '';
+      loadList();
+    } catch (ex) { document.getElementById('mkErr').textContent = 'Không tạo được phòng. (' + esc(ex.message) + ')'; }
+  });
+  document.getElementById('chgForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = document.getElementById('chgErr'), ok = document.getElementById('chgOk');
+    try {
+      await api('/api/admin/change-password', { method: 'POST', body: JSON.stringify({ oldPassword: document.getElementById('oldPw').value, newPassword: document.getElementById('newPw').value }) });
+      err.textContent = ''; ok.textContent = 'Đổi mật khẩu xong rồi anh.';
+      document.getElementById('oldPw').value = ''; document.getElementById('newPw').value = '';
+    } catch (_) { ok.textContent = ''; err.textContent = 'Đổi không được — kiểm tra lại mật khẩu hiện tại nhé.'; }
+  });
+
+  let detailCode = null, detailCells = null;
+  async function loadList() {
+    try {
+      const d = await api('/api/admin/rooms');
+      const list = document.getElementById('roomList');
+      if (!d.rooms.length) { list.innerHTML = '<p class="sub">Chưa có phòng nào. Anh bấm “Tạo phòng mới” ở trên nhé.</p>'; return; }
+      list.innerHTML = '<h2>Danh sách phòng (' + d.rooms.length + ')</h2>' + d.rooms.map(r =>
+        '<div class="room-item" data-code="' + esc(r.code) + '">' +
+        '<div class="row" style="justify-content:space-between"><span class="code">Phòng ' + esc(r.code) + '</span>' + stateTag(r.state) + '</div>' +
+        '<div style="margin-top:6px">👤 ' + esc(r.playerName || 'chưa có người') + (r.note ? ' · 📝 ' + esc(r.note) : '') + ' · ' + esc(r.createdBy === 'admin' ? 'admin tạo' : 'tự tạo') + '</div>' +
+        '<div class="muted">Thắng: bạn ' + r.scores.you + ' – SUSU ' + r.scores.susu + ' – hòa ' + r.scores.draw + ' · ' + r.movesCount + ' nước đi · cập nhật ' + timeStr(r.updatedAt) + '</div>' +
+        (r.lastChatText ? '<div class="muted">💬 ' + esc(r.lastChatSender === 'admin' ? 'Bạn' : (r.playerName || 'Người chơi')) + ': ' + esc(r.lastChatText) + '</div>' : '') +
+        '<div class="link">' + esc(roomLink(r.code)) + ' <button class="btn ghost small" type="button" data-copy="' + esc(r.code) + '">Copy link</button></div>' +
+        '</div>').join('');
+      list.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        navigator.clipboard.writeText(roomLink(btn.getAttribute('data-copy'))).then(() => { btn.textContent = 'Đã copy ✓'; setTimeout(() => { btn.textContent = 'Copy link'; }, 1500); });
+      }));
+      list.querySelectorAll('.room-item').forEach(el => el.addEventListener('click', () => openDetail(el.getAttribute('data-code'))));
+    } catch (_) {}
+  }
+  async function openDetail(code) {
+    detailCode = code;
+    detailCells = null; // bàn cờ mới cho mỗi phòng, không tái dùng ô của phòng trước
+    const det = document.getElementById('roomDetail');
+    det.innerHTML = '<div class="panel"><p class="sub">Đang tải phòng ' + esc(code) + '…</p></div>';
+    det.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    await refreshDetail();
+  }
+  async function refreshDetail() {
+    if (!detailCode) return;
+    try {
+      const r = await api('/api/admin/rooms/' + detailCode);
+      const det = document.getElementById('roomDetail');
+      if (!detailCells) {
+        det.innerHTML = '<div class="panel"><div class="row" style="justify-content:space-between"><h2>Phòng ' + esc(r.code) + ' — ' + esc(r.playerName || 'chưa có người') + '</h2>' +
+          '<button class="btn ghost small" id="btnCloseDetail" type="button">Đóng</button></div>' +
+          '<p class="sub">' + stateLabel(r.state) + ' · Thắng: bạn ' + r.scores.you + ' – SUSU ' + r.scores.susu + ' – hòa ' + r.scores.draw + ' · ' + (r.note ? 'Ghi chú: ' + esc(r.note) + ' · ' : '') + 'Link: ' + esc(roomLink(r.code)) + '</p>' +
+          '<div class="room-grid"><section class="board-col"><div class="board-frame"><div class="board" id="detailBoard"></div></div>' +
+          '<p class="status" id="detailStatus"></p></section>' +
+          '<aside class="panel chat" style="margin-bottom:0"><h2>Chat với ' + esc(r.playerName || 'người chơi') + ' 💬</h2>' +
+          '<div class="chat-log" id="detailChatLog"></div>' +
+          '<form class="chat-form" id="detailChatForm"><input type="text" id="detailChatInput" maxlength="500" placeholder="Nhắn với người chơi…" autocomplete="off" /><button class="btn" type="submit">Gửi</button></form>' +
+          '<h2 style="margin-top:16px">Lịch sử nước đi</h2><div class="moves-list" id="detailMoves"></div>' +
+          '</aside></div></div>';
+        detailCells = buildBoard(document.getElementById('detailBoard'), null);
+        document.getElementById('btnCloseDetail').addEventListener('click', () => { detailCode = null; detailCells = null; det.innerHTML = ''; });
+        document.getElementById('detailChatForm').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const inp = document.getElementById('detailChatInput');
+          const text = inp.value.trim();
+          if (!text) return;
+          inp.value = '';
+          try { await api('/api/rooms/' + detailCode + '/chat', { method: 'POST', body: JSON.stringify({ sender: 'admin', text }) }); refreshDetail(); } catch (_) {}
+        });
+      }
+      renderBoard(detailCells, r, false);
+      document.getElementById('detailStatus').textContent = statusText(r);
+      document.getElementById('detailMoves').textContent = movesText(r);
+      const log = document.getElementById('detailChatLog');
+      if (log) {
+        if (!r.chat.length) log.innerHTML = '<p class="muted">Chưa có tin nhắn nào.</p>';
+        else {
+          log.innerHTML = '';
+          for (const m of r.chat) {
+            const div = document.createElement('div');
+            div.className = 'chat-msg' + (m.sender === 'admin' ? ' mine admin' : '');
+            const meta = document.createElement('div');
+            meta.className = 'meta';
+            meta.textContent = m.name + ' · ' + timeStr(m.ts);
+            const txt = document.createElement('div');
+            txt.textContent = m.text;
+            div.appendChild(meta); div.appendChild(txt);
+            log.appendChild(div);
+          }
+          log.scrollTop = log.scrollHeight;
+        }
+      }
+    } catch (_) {}
+  }
+  loadList();
+  adminTimer = setInterval(() => { loadList(); refreshDetail(); }, 3000);
+}
+
+/* ---------------- router ---------------- */
+(function route() {
+  const p = location.pathname;
+  if (p === '/admin') { renderAdmin(); return; }
+  if (p.startsWith('/room/')) {
+    const code = p.split('/')[2] || '';
+    if (!code) { location.href = '/'; return; }
+    renderRoom(code);
+    return;
+  }
+  renderHome();
+})();

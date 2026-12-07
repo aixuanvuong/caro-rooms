@@ -1,0 +1,475 @@
+'use strict';
+/* Cờ Caro nhiều phòng — server Node.js, chỉ dùng module có sẵn (không npm).
+ * Mỗi phòng: 1 người chơi đấu với SUSU (AI chạy ở server, tái dùng engine
+ * của game caro cũ). Admin tạo phòng, chia link /room/<code> cho từng người.
+ * Trạng thái lưu ở data.json (file JSON) để restart server vẫn còn phòng/chat.
+ */
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const engine = require('./engine');
+
+const N = 15;
+const PORT = parseInt(process.env.PORT || '8080', 10);
+const DATA_PATH = process.env.CARO_DATA || path.join(__dirname, 'data.json');
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const CODE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789'; // không 0/O/1/l cho dễ đọc
+const SESSION_DAYS = 7;
+
+/* ---------------- dữ liệu ---------------- */
+function emptyData() {
+  return { admin: null, rooms: {}, chats: {}, sessions: [] };
+}
+let data = emptyData();
+function loadData() {
+  try {
+    if (fs.existsSync(DATA_PATH)) {
+      data = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8'));
+      if (!data || typeof data !== 'object') throw new Error('bad data');
+      data.admin = data.admin || null;
+      data.rooms = data.rooms || {};
+      data.chats = data.chats || {};
+      data.sessions = Array.isArray(data.sessions) ? data.sessions : [];
+    }
+  } catch (e) {
+    try { fs.renameSync(DATA_PATH, DATA_PATH + '.bak-' + Date.now()); } catch (_) {}
+    console.error('[caro] data.json hỏng, bắt đầu mới:', e.message);
+    data = emptyData();
+  }
+}
+function saveData() {
+  const tmp = DATA_PATH + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(data));
+  fs.renameSync(tmp, DATA_PATH);
+}
+loadData();
+
+/* ---------------- tiện ích ---------------- */
+function now() { return Date.now(); }
+function newCode() {
+  let code;
+  do {
+    code = '';
+    const b = crypto.randomBytes(6);
+    for (let i = 0; i < 6; i++) code += CODE_ALPHABET[b[i] % CODE_ALPHABET.length];
+  } while (data.rooms[code]);
+  return code;
+}
+function cleanName(s) {
+  if (typeof s !== 'string') return '';
+  return s.trim().replace(/\s+/g, ' ').slice(0, 30);
+}
+function inB(r, c) { return r >= 0 && r < N && c >= 0 && c < N; }
+
+/* Thắng: 5 quân liên tiếp qua ô (r,c). Trả mảng index ô thắng hoặc null. */
+function winningLineFrom(board, r, c, player) {
+  const dirs = [[1, 0], [0, 1], [1, 1], [1, -1]];
+  for (const [dr, dc] of dirs) {
+    const line = [[r, c]];
+    let rr = r + dr, cc = c + dc;
+    while (inB(rr, cc) && board[rr * N + cc] === player) { line.push([rr, cc]); rr += dr; cc += dc; }
+    rr = r - dr; cc = c - dc;
+    while (inB(rr, cc) && board[rr * N + cc] === player) { line.push([rr, cc]); rr -= dr; cc -= dc; }
+    if (line.length >= 5) return line.map(([x, y]) => x * N + y);
+  }
+  return null;
+}
+
+/* Trạng thái phòng cho admin: empty = chưa có người, playing = đang chơi, done = xong */
+function roomState(room) {
+  if (room.winner) return 'done';
+  if (room.moves.length >= N * N) return 'done';
+  if (room.playerName || room.moves.length > 0) return 'playing';
+  return 'empty';
+}
+
+function newRoom({ createdBy, playerName, note }) {
+  const code = newCode();
+  const t = now();
+  const room = {
+    code, note: (note || '').slice(0, 60), createdBy,
+    playerName: playerName || null, createdAt: t, updatedAt: t,
+    board: Array(N * N).fill(0), moves: [], winner: null, winLine: [],
+    scores: { you: 0, susu: 0, draw: 0 }, lastMove: null,
+  };
+  data.rooms[code] = room;
+  data.chats[code] = [];
+  return room;
+}
+
+function publicRoom(room) {
+  return {
+    code: room.code, createdBy: room.createdBy, playerName: room.playerName,
+    board: room.board, moves: room.moves, winner: room.winner,
+    winLine: room.winLine, scores: room.scores, lastMove: room.lastMove,
+    state: roomState(room), updatedAt: room.updatedAt,
+  };
+}
+
+/* AI: nạp lại toàn bộ nước của phòng vào engine rồi cho engine chọn nước. */
+function computeAiMove(room) {
+  engine.resetEngine();
+  for (const m of room.moves) {
+    engine.placeStone(m.r * N + m.c, m.player === 1 ? engine.HUMAN : engine.AI);
+  }
+  const cell = engine.chooseAiMove();
+  return { r: Math.floor(cell / N), c: cell % N };
+}
+
+function applyMove(room, r, c, player) {
+  room.board[r * N + c] = player;
+  room.moves.push({ r, c, player });
+  room.lastMove = r * N + c;
+  room.updatedAt = now();
+  const line = winningLineFrom(room.board, r, c, player);
+  if (line) {
+    room.winner = player === 1 ? 'X' : 'O';
+    room.winLine = line;
+    if (player === 1) room.scores.you++; else room.scores.susu++;
+    return true;
+  }
+  if (room.moves.length >= N * N) {
+    room.winner = 'draw';
+    room.scores.draw++;
+    return true;
+  }
+  return false;
+}
+
+/* ---------------- mật khẩu admin ---------------- */
+function hashPassword(password, salt) {
+  return crypto.scryptSync(password, salt, 64).toString('hex');
+}
+function verifyPassword(password) {
+  if (!data.admin) return false;
+  const h = hashPassword(password, data.admin.salt);
+  const a = Buffer.from(h, 'hex');
+  const b = Buffer.from(data.admin.hash, 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+function newSession() {
+  const token = crypto.randomBytes(32).toString('hex');
+  data.sessions.push({ token, expiresAt: now() + SESSION_DAYS * 24 * 3600 * 1000 });
+  data.sessions = data.sessions.filter(s => s.expiresAt > now());
+  saveData();
+  return token;
+}
+function sessionValid(token) {
+  if (!token) return false;
+  const s = data.sessions.find(x => x.token === token && x.expiresAt > now());
+  return !!s;
+}
+function parseCookies(req) {
+  const out = {};
+  const h = req.headers.cookie || '';
+  for (const part of h.split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+function adminCookie(token) {
+  const secure = process.env.CARO_SECURE_COOKIE === '1' ? '; Secure' : '';
+  return `caro_admin=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_DAYS * 24 * 3600}${secure}`;
+}
+
+/* ---------------- chống spam đơn giản ---------------- */
+const hits = new Map(); // key -> [timestamp]
+function rateLimit(key, max, windowMs) {
+  const t = now();
+  const arr = (hits.get(key) || []).filter(x => t - x < windowMs);
+  if (arr.length >= max) return false;
+  arr.push(t);
+  hits.set(key, arr);
+  return true;
+}
+function clientIp(req) {
+  return (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '?';
+}
+
+/* ---------------- HTTP helpers ---------------- */
+function sendJson(res, status, obj, extraHeaders) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, extraHeaders || {}));
+  res.end(body);
+}
+function sendFile(res, filePath, type) {
+  fs.readFile(filePath, (err, buf) => {
+    if (err) { sendJson(res, 404, { error: 'not_found' }); return; }
+    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache' });
+    res.end(buf);
+  });
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', c => {
+      size += c.length;
+      if (size > 64 * 1024) { reject(new Error('body_too_large')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (!chunks.length) return resolve({});
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+      catch (_) { reject(new Error('bad_json')); }
+    });
+    req.on('error', reject);
+  });
+}
+const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml' };
+
+/* ---------------- API ---------------- */
+async function handleApi(req, res, pathname) {
+  const ip = clientIp(req);
+  const parts = pathname.split('/').filter(Boolean); // ['api', ...]
+  const cookies = parseCookies(req);
+  const isAdmin = sessionValid(cookies.caro_admin);
+
+  // GET /api/health
+  if (req.method === 'GET' && pathname === '/api/health') {
+    return sendJson(res, 200, { ok: true, rooms: Object.keys(data.rooms).length, time: now() });
+  }
+
+  // GET /api/admin/me
+  if (req.method === 'GET' && pathname === '/api/admin/me') {
+    return sendJson(res, 200, { setupNeeded: !data.admin, loggedIn: isAdmin });
+  }
+
+  // POST /api/admin/setup — chỉ khi chưa có mật khẩu
+  if (req.method === 'POST' && pathname === '/api/admin/setup') {
+    if (data.admin) return sendJson(res, 409, { error: 'already_setup' });
+    if (!rateLimit('setup:' + ip, 5, 60000)) return sendJson(res, 429, { error: 'too_fast' });
+    const body = await readBody(req);
+    const pw = String(body.password || '');
+    if (pw.length < 6) return sendJson(res, 400, { error: 'password_too_short' });
+    if (pw !== String(body.confirm || pw)) return sendJson(res, 400, { error: 'password_mismatch' });
+    const salt = crypto.randomBytes(16).toString('hex');
+    data.admin = { salt, hash: hashPassword(pw, salt) };
+    const token = newSession();
+    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': adminCookie(token) });
+  }
+
+  // POST /api/admin/login
+  if (req.method === 'POST' && pathname === '/api/admin/login') {
+    if (!rateLimit('login:' + ip, 10, 60000)) return sendJson(res, 429, { error: 'too_fast' });
+    const body = await readBody(req);
+    if (!data.admin || !verifyPassword(String(body.password || ''))) {
+      return sendJson(res, 401, { error: 'wrong_password' });
+    }
+    const token = newSession();
+    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': adminCookie(token) });
+  }
+
+  // POST /api/admin/logout
+  if (req.method === 'POST' && pathname === '/api/admin/logout') {
+    const t = cookies.caro_admin;
+    data.sessions = data.sessions.filter(s => s.token !== t);
+    saveData();
+    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': 'caro_admin=; HttpOnly; Path=/; Max-Age=0' });
+  }
+
+  // POST /api/admin/change-password
+  if (req.method === 'POST' && pathname === '/api/admin/change-password') {
+    if (!isAdmin) return sendJson(res, 401, { error: 'need_login' });
+    const body = await readBody(req);
+    if (!verifyPassword(String(body.oldPassword || ''))) return sendJson(res, 401, { error: 'wrong_password' });
+    const npw = String(body.newPassword || '');
+    if (npw.length < 6) return sendJson(res, 400, { error: 'password_too_short' });
+    const salt = crypto.randomBytes(16).toString('hex');
+    data.admin = { salt, hash: hashPassword(npw, salt) };
+    data.sessions = data.sessions.filter(s => s.token === cookies.caro_admin); // giữ phiên hiện tại
+    saveData();
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // POST /api/admin/rooms — admin tạo phòng mới (trống, chờ chia link)
+  if (req.method === 'POST' && pathname === '/api/admin/rooms') {
+    if (!isAdmin) return sendJson(res, 401, { error: 'need_login' });
+    if (!rateLimit('mkroom:' + ip, 20, 60000)) return sendJson(res, 429, { error: 'too_fast' });
+    const body = await readBody(req).catch(() => ({}));
+    const room = newRoom({ createdBy: 'admin', playerName: null, note: String(body.note || '') });
+    saveData();
+    return sendJson(res, 200, { code: room.code });
+  }
+
+  // GET /api/admin/rooms — danh sách phòng cho admin
+  if (req.method === 'GET' && pathname === '/api/admin/rooms') {
+    if (!isAdmin) return sendJson(res, 401, { error: 'need_login' });
+    const list = Object.values(data.rooms)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map(r => {
+        const chat = data.chats[r.code] || [];
+        const last = chat[chat.length - 1];
+        return {
+          code: r.code, note: r.note, createdBy: r.createdBy, playerName: r.playerName,
+          state: roomState(r), winner: r.winner, scores: r.scores,
+          movesCount: r.moves.length, createdAt: r.createdAt, updatedAt: r.updatedAt,
+          lastChatAt: last ? last.ts : null,
+          lastChatText: last ? last.text.slice(0, 80) : null,
+          lastChatSender: last ? last.sender : null,
+        };
+      });
+    return sendJson(res, 200, { rooms: list });
+  }
+
+  // GET /api/admin/rooms/:code — admin xem 1 phòng (kèm chat)
+  if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'admin' && parts[2] === 'rooms' && parts[3]) {
+    if (!isAdmin) return sendJson(res, 401, { error: 'need_login' });
+    const room = data.rooms[parts[3]];
+    if (!room) return sendJson(res, 404, { error: 'room_not_found' });
+    return sendJson(res, 200, Object.assign(publicRoom(room), { note: room.note, chat: (data.chats[room.code] || []).slice(-100) }));
+  }
+
+  // POST /api/rooms — người lạ tự tạo phòng (phương án dự phòng)
+  if (req.method === 'POST' && pathname === '/api/rooms') {
+    if (!rateLimit('selfroom:' + ip, 10, 60000)) return sendJson(res, 429, { error: 'too_fast' });
+    const body = await readBody(req);
+    const name = cleanName(body.name);
+    if (!name) return sendJson(res, 400, { error: 'name_required' });
+    const room = newRoom({ createdBy: 'self', playerName: name, note: '' });
+    saveData();
+    return sendJson(res, 200, { code: room.code });
+  }
+
+  // Các route /api/rooms/:code...
+  if (parts[0] === 'api' && parts[1] === 'rooms' && parts[2]) {
+    const code = parts[2];
+    const room = data.rooms[code];
+    if (!room) return sendJson(res, 404, { error: 'room_not_found' });
+
+    // GET /api/rooms/:code
+    if (req.method === 'GET' && parts.length === 3) {
+      return sendJson(res, 200, publicRoom(room));
+    }
+
+    // POST /api/rooms/:code/join {name} — nhập tên 1 lần
+    if (req.method === 'POST' && parts[3] === 'join') {
+      if (room.playerName) return sendJson(res, 200, Object.assign(publicRoom(room), { alreadyJoined: true }));
+      const body = await readBody(req);
+      const name = cleanName(body.name);
+      if (!name) return sendJson(res, 400, { error: 'name_required' });
+      room.playerName = name;
+      room.updatedAt = now();
+      saveData();
+      return sendJson(res, 200, publicRoom(room));
+    }
+
+    // POST /api/rooms/:code/move {r,c}
+    if (req.method === 'POST' && parts[3] === 'move') {
+      if (!rateLimit('move:' + ip, 120, 60000)) return sendJson(res, 429, { error: 'too_fast' });
+      if (room.winner) return sendJson(res, 409, { error: 'game_over', room: publicRoom(room) });
+      if (!room.playerName) return sendJson(res, 409, { error: 'need_name' });
+      const body = await readBody(req);
+      const r = Number(body.r), c = Number(body.c);
+      if (!Number.isInteger(r) || !Number.isInteger(c) || !inB(r, c)) return sendJson(res, 400, { error: 'bad_cell' });
+      if (room.board[r * N + c] !== 0) return sendJson(res, 409, { error: 'cell_taken' });
+      applyMove(room, r, c, 1); // X của người chơi
+      if (!room.winner) {
+        const ai = computeAiMove(room); // O của SUSU (AI server)
+        applyMove(room, ai.r, ai.c, 2);
+      }
+      saveData();
+      return sendJson(res, 200, publicRoom(room));
+    }
+
+    // POST /api/rooms/:code/new — ván mới, giữ tỉ số
+    if (req.method === 'POST' && parts[3] === 'new') {
+      room.board = Array(N * N).fill(0);
+      room.moves = [];
+      room.winner = null;
+      room.winLine = [];
+      room.lastMove = null;
+      room.updatedAt = now();
+      saveData();
+      return sendJson(res, 200, publicRoom(room));
+    }
+
+    // POST /api/rooms/:code/undo — đi lại 1 cặp nước (O rồi X)
+    if (req.method === 'POST' && parts[3] === 'undo') {
+      if (!room.moves.length) return sendJson(res, 409, { error: 'nothing_to_undo' });
+      let removed = 0;
+      while (room.moves.length && removed < 2) {
+        const last = room.moves[room.moves.length - 1];
+        if (removed === 1 && last.player === 2) break;
+        room.moves.pop();
+        room.board[last.r * N + last.c] = 0;
+        removed++;
+        if (last.player === 1) break;
+      }
+      room.winner = null;
+      room.winLine = [];
+      room.lastMove = room.moves.length ? room.moves[room.moves.length - 1].r * N + room.moves[room.moves.length - 1].c : null;
+      room.updatedAt = now();
+      saveData();
+      return sendJson(res, 200, publicRoom(room));
+    }
+
+    // GET /api/rooms/:code/chat
+    if (req.method === 'GET' && parts[3] === 'chat') {
+      return sendJson(res, 200, { messages: (data.chats[code] || []).slice(-100) });
+    }
+
+    // POST /api/rooms/:code/chat {sender, text}
+    if (req.method === 'POST' && parts[3] === 'chat') {
+      if (!rateLimit('chat:' + ip, 30, 60000)) return sendJson(res, 429, { error: 'too_fast' });
+      const body = await readBody(req);
+      const sender = body.sender;
+      const text = String(body.text || '').trim().slice(0, 500);
+      if (!text) return sendJson(res, 400, { error: 'text_required' });
+      if (sender === 'admin') {
+        if (!isAdmin) return sendJson(res, 401, { error: 'need_login' });
+      } else if (sender === 'player') {
+        if (!room.playerName) return sendJson(res, 409, { error: 'need_name' });
+      } else {
+        return sendJson(res, 400, { error: 'bad_sender' });
+      }
+      const msg = {
+        id: crypto.randomBytes(8).toString('hex'),
+        sender, name: sender === 'admin' ? 'Anh Vương (admin)' : room.playerName,
+        text, ts: now(),
+      };
+      data.chats[code] = data.chats[code] || [];
+      data.chats[code].push(msg);
+      if (data.chats[code].length > 200) data.chats[code] = data.chats[code].slice(-200);
+      room.updatedAt = now();
+      saveData();
+      return sendJson(res, 200, { ok: true, message: msg });
+    }
+  }
+
+  return sendJson(res, 404, { error: 'not_found' });
+}
+
+/* ---------------- web tĩnh + SPA ---------------- */
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://localhost');
+    const pathname = url.pathname;
+    if (pathname.startsWith('/api/')) {
+      await handleApi(req, res, pathname);
+      return;
+    }
+    // SPA: /, /room/<code>, /admin đều trả index.html
+    if (pathname === '/' || pathname === '/admin' || pathname.startsWith('/room/')) {
+      return sendFile(res, path.join(PUBLIC_DIR, 'index.html'), MIME['.html']);
+    }
+    const filePath = path.join(PUBLIC_DIR, pathname);
+    if (!filePath.startsWith(PUBLIC_DIR)) return sendJson(res, 403, { error: 'forbidden' });
+    const ext = path.extname(filePath);
+    if (!MIME[ext]) return sendJson(res, 404, { error: 'not_found' });
+    return sendFile(res, filePath, MIME[ext]);
+  } catch (e) {
+    console.error('[caro]', e);
+    if (!res.headersSent) sendJson(res, 500, { error: 'server_error' });
+  }
+});
+
+if (require.main === module) {
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`[caro] listening on 0.0.0.0:${PORT} data=${DATA_PATH}`);
+  });
+}
+
+module.exports = { server, winningLineFrom, roomState, computeAiMove, newRoom, publicRoom };

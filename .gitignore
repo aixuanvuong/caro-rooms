@@ -1,0 +1,11 @@
+# Render: khong co persistent disk tren Free, data.json chi ton tai trong
+# doi song cua instance — mat khi restart/redeploy (ban tam, da bao anh Vuong).
+data.json
+data.json.tmp
+data.json.bak-*
+node_modules/
+# Chi dung cho deploy Nodaroo (cu), khong day len repo Render.
+deploy.py
+deploy-nodaroo.sh
+watch-deploy.sh
+start-caro.sh
