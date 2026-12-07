@@ -43,6 +43,23 @@ Bàn 15×15, 5 quân thắng. Người chơi cầm X đi trước, AI cầm O, �
 (chặn gắt — tái dùng nguyên engine của game caro cũ, chạy ở server).
 Tên AI mặc định là SUSU; admin có thể đặt tên khác cho từng phòng lúc tạo.
 
+## AI "suy nghĩ" như người (từ 08/12/2026)
+
+Sau khi người chơi đánh X, AI không đi O ngay mà chờ im lặng một lúc
+rồi mới đi — giống người đang suy nghĩ. Độ trễ do server giữ (nước X lưu
+ngay, nước O chỉ lưu sau khi hết độ trễ) nên người chơi và admin xem live
+đều thấy cùng 1 nhịp, mỗi phòng chờ độc lập, không khóa cả server:
+- Nước hiển nhiên (thắng ngay / chặn ngay 1 ô duy nhất): nhanh 0,7–1,1 giây.
+- Thường: ngẫu nhiên 1,5–3,5 giây.
+- Thỉnh thoảng (khoảng 20%): chậm 3,0–4,2 giây.
+
+**Không hiện bất kỳ dấu hiệu đang suy nghĩ nào trên màn hình** — không có
+chữ "đang suy nghĩ…", không đổi trạng thái, không đổi màu quân. Màn hình
+chỉ im lặng chờ rồi quân O xuất hiện. Trong lúc chờ, bàn cờ khóa tạm thời
+(đánh chồng nước sẽ bị từ chối `ai_thinking`), nút Ván mới / Đi lại cũng
+khóa tới khi AI đi xong. Lưu ý: nếu server khởi động lại đúng lúc AI đang
+chờ thì nước X vẫn còn, AI sẽ đi nốt sau khi server lên lại.
+
 ## Mật khẩu admin — lần đầu
 
 Lần đầu vào `/admin` chưa có mật khẩu thì trang sẽ cho **đặt mật khẩu mới**
@@ -105,7 +122,7 @@ API (token qua connector, không push bằng git CLI vì token không đọc đ�
   làm dự phòng, cùng logic với 2 endpoint POST trên.
 - `GET /api/rooms/:code` — trạng thái phòng
 - `POST /api/rooms/:code/join {name}` — nhập tên 1 lần
-- `POST /api/rooms/:code/move {r,c}` — đánh 1 nước (server trả cả nước O của SUSU)
+- `POST /api/rooms/:code/move {r,c}` — đánh 1 nước (server trả cả nước O của SUSU sau độ trễ "suy nghĩ" im lặng, xem mục trên; đánh chồng trong lúc AI đang chờ → 409 `ai_thinking`, Ván mới / Đi lại lúc đó cũng 409 `ai_thinking`)
 - `POST /api/rooms/:code/new` — ván mới (giữ tỉ số)
 - `POST /api/rooms/:code/undo` — đi lại 1 cặp nước
 - `GET|POST /api/rooms/:code/chat` — chat theo phòng

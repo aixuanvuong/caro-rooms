@@ -90,6 +90,10 @@ function movesText(room) {
 /* ---------------- phòng chơi ---------------- */
 let roomTimer = null;
 function renderRoom(code) {
+  /* thinking: cờ khóa nội bộ trong lúc chờ AI đi — KHÔNG hiện gì ra màn
+   * hình (theo ý anh Vương 08/12/2026: AI chỉ im lặng chờ rồi đi, không
+   * hiện "đang suy nghĩ…" hay dấu hiệu nào). Server giữ độ trễ, client
+   * chỉ khóa bàn cờ cho tới khi nhận được nước O. */
   let room = null, thinking = false, joinedName = null;
   app.innerHTML =
     '<div class="topbar"><h1>Phòng caro</h1></div>' +
@@ -155,13 +159,12 @@ function renderRoom(code) {
     if (!cells || !room) return;
     const canPlay = !room.winner && !thinking;
     renderBoard(cells, room, canPlay);
-    document.getElementById('status').textContent = thinking ? aiName(room) + ' đang nghĩ…' : statusText(room);
+    document.getElementById('status').textContent = statusText(room);
     document.getElementById('scoreYou').textContent = room.scores.you;
     document.getElementById('scoreSusu').textContent = room.scores.susu;
     document.getElementById('scoreDraw').textContent = room.scores.draw;
     document.getElementById('btnUndo').disabled = thinking || !room.moves.length;
     document.getElementById('cardYou').classList.toggle('active', canPlay);
-    document.getElementById('cardSusu').classList.toggle('active', thinking);
   }
   async function onCell(r, c) {
     if (!room || thinking || room.winner || room.board[r * N + c] !== 0) return;

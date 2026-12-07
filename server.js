@@ -177,6 +177,62 @@ function computeAiMove(room) {
   return { r: Math.floor(cell / N), c: cell % N };
 }
 
+/* Phòng đang chờ AI đi (chỉ trong bộ nhớ, không lưu file — restart thì
+ * mất cờ chờ, xem đoạn khởi động lại ở cuối file). */
+const aiPending = new Set();
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+/* AI có nước hiển nhiên không (thắng ngay / phải chặn đúng 1 ô)?
+ * Kiểm tra rẻ bằng engine, không chạy tìm kiếm sâu — soi đúng 2 nhánh
+ * đầu của chooseAiMove (thắng ngay rồi chặn 1 mối đe dọa). */
+function aiHasObviousMove(room) {
+  engine.resetEngine();
+  for (const m of room.moves) {
+    engine.placeStone(m.r * N + m.c, m.player === 1 ? engine.HUMAN : engine.AI);
+  }
+  const pool = engine.candidates(engine.AI, 40, 0);
+  for (const cell of pool) {
+    if (engine.lineLengthIf(cell, engine.AI) >= 5) return true;
+  }
+  let threats = 0;
+  for (const cell of pool) {
+    if (engine.lineLengthIf(cell, engine.HUMAN) >= 5 && ++threats > 1) return false;
+  }
+  return threats === 1;
+}
+
+/* Độ trễ "suy nghĩ" của AI, giống người: nước hiển nhiên (thắng ngay /
+ * chặn ngay) thì nhanh 0,7–1,1 giây; thường 1,5–3,5 giây; thỉnh thoảng
+ * chậm 3,0–4,2 giây. Chỉ chờ im lặng — KHÔNG hiện chữ "đang suy nghĩ…"
+ * hay bất kỳ dấu hiệu đang suy nghĩ nào trên màn hình (theo ý anh Vương
+ * 08/12/2026: bỏ hiển thị suy nghĩ, chỉ giữ độ trễ). */
+function aiThinkDelayMs(obvious) {
+  if (obvious) return 700 + Math.random() * 400;
+  if (Math.random() < 0.2) return 3000 + Math.random() * 1200;
+  return 1500 + Math.random() * 2000;
+}
+
+/* Chờ một lúc như người đang suy nghĩ rồi cho AI đi 1 nước O trong phòng
+ * code. Mỗi phòng chờ độc lập (setTimeout riêng, không khóa server).
+ * Dùng chung cho nước vừa đánh và cho phòng dở dang sau khi server khởi
+ * động lại. Trong lúc chờ mà phòng bị xóa / ván mới / đi lại thì bỏ nước. */
+async function playAiMove(code) {
+  const room = data.rooms[code];
+  if (!room || room.winner || !room.playerName) return;
+  if (room.moves.length % 2 === 0) return; // không phải lượt AI
+  if (aiPending.has(code)) return;
+  const delay = aiThinkDelayMs(aiHasObviousMove(room));
+  aiPending.add(code);
+  try { await sleep(delay); } finally { aiPending.delete(code); }
+  const cur = data.rooms[code];
+  if (!cur || cur.winner) return;
+  const last = cur.moves[cur.moves.length - 1];
+  if (!last || last.player !== 1) return; // đã ván mới / đi lại trong lúc chờ
+  const ai = computeAiMove(cur);
+  applyMove(cur, ai.r, ai.c, 2);
+  saveData();
+}
+
 function applyMove(room, r, c, player) {
   room.board[r * N + c] = player;
   room.moves.push({ r, c, player });
@@ -441,26 +497,30 @@ async function handleApi(req, res, pathname) {
       return sendJson(res, 200, publicRoom(room));
     }
 
-    // POST /api/rooms/:code/move {r,c}
+    // POST /api/rooms/:code/move {r,c} — người chơi đánh X, rồi AI chờ
+    // một lúc như người đang suy nghĩ (xem playAiMove) rồi mới đi O.
+    // Nước X lưu ngay để admin xem live thấy X liền; nước O chỉ lưu sau
+    // khi hết độ trễ, nên cả người chơi lẫn admin đều thấy cùng 1 nhịp.
     if (req.method === 'POST' && parts[3] === 'move') {
       if (!rateLimit('move:' + ip, 120, 60000)) return sendJson(res, 429, { error: 'too_fast' });
       if (room.winner) return sendJson(res, 409, { error: 'game_over', room: publicRoom(room) });
       if (!room.playerName) return sendJson(res, 409, { error: 'need_name' });
+      if (aiPending.has(code)) return sendJson(res, 409, { error: 'ai_thinking', room: publicRoom(room) });
       const body = await readBody(req);
       const r = Number(body.r), c = Number(body.c);
       if (!Number.isInteger(r) || !Number.isInteger(c) || !inB(r, c)) return sendJson(res, 400, { error: 'bad_cell' });
       if (room.board[r * N + c] !== 0) return sendJson(res, 409, { error: 'cell_taken' });
       applyMove(room, r, c, 1); // X của người chơi
-      if (!room.winner) {
-        const ai = computeAiMove(room); // O của AI (server)
-        applyMove(room, ai.r, ai.c, 2);
-      }
       saveData();
-      return sendJson(res, 200, publicRoom(room));
+      if (!room.winner) await playAiMove(code);
+      const cur = data.rooms[code];
+      if (!cur) return sendJson(res, 404, { error: 'room_not_found' });
+      return sendJson(res, 200, publicRoom(cur));
     }
 
     // POST /api/rooms/:code/new — ván mới, giữ tỉ số
     if (req.method === 'POST' && parts[3] === 'new') {
+      if (aiPending.has(code)) return sendJson(res, 409, { error: 'ai_thinking', room: publicRoom(room) });
       room.board = Array(N * N).fill(0);
       room.moves = [];
       room.winner = null;
@@ -473,6 +533,7 @@ async function handleApi(req, res, pathname) {
 
     // POST /api/rooms/:code/undo — đi lại 1 cặp nước (O rồi X)
     if (req.method === 'POST' && parts[3] === 'undo') {
+      if (aiPending.has(code)) return sendJson(res, 409, { error: 'ai_thinking', room: publicRoom(room) });
       if (!room.moves.length) return sendJson(res, 409, { error: 'nothing_to_undo' });
       let removed = 0;
       while (room.moves.length && removed < 2) {
@@ -561,10 +622,19 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+/* Sau khi khởi động lại giữa lúc AI đang chờ (cờ chờ chỉ trong bộ nhớ nên
+ * mất khi restart): phòng nào đang tới lượt AI (số nước lẻ, chưa thắng)
+ * thì cho AI đi nốt, khỏi mất lượt. Nước X đã lưu trong data.json nên
+ * vẫn còn nguyên. */
+for (const code of Object.keys(data.rooms)) {
+  const r = data.rooms[code];
+  if (r && r.playerName && !r.winner && r.moves.length % 2 === 1) playAiMove(code);
+}
+
 if (require.main === module) {
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[caro] listening on 0.0.0.0:${PORT} data=${DATA_PATH}`);
   });
 }
 
-module.exports = { server, winningLineFrom, roomState, computeAiMove, newRoom, publicRoom };
+module.exports = { server, winningLineFrom, roomState, computeAiMove, newRoom, publicRoom, aiHasObviousMove, aiThinkDelayMs };
