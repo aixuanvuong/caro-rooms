@@ -671,25 +671,11 @@ async function handleApi(req, res, pathname) {
       return sendJson(res, 200, publicRoom(room));
     }
 
-    // POST /api/rooms/:code/undo — đi lại 1 cặp nước (O rồi X)
+    // POST /api/rooms/:code/undo — ĐÃ BỎ từ 08/12/2026 theo yêu cầu
+    // của anh Vương: không còn tính năng đi lại, gọi vào đây luôn bị
+    // từ chối để khỏi còn đường đi lại lén qua API trực tiếp.
     if (req.method === 'POST' && parts[3] === 'undo') {
-      if (aiPending.has(code)) return sendJson(res, 409, { error: 'ai_thinking', room: publicRoom(room) });
-      if (!room.moves.length) return sendJson(res, 409, { error: 'nothing_to_undo' });
-      let removed = 0;
-      while (room.moves.length && removed < 2) {
-        const last = room.moves[room.moves.length - 1];
-        if (removed === 1 && last.player === 2) break;
-        room.moves.pop();
-        room.board[last.r * N + last.c] = 0;
-        removed++;
-        if (last.player === 1) break;
-      }
-      room.winner = null;
-      room.winLine = [];
-      room.lastMove = room.moves.length ? room.moves[room.moves.length - 1].r * N + room.moves[room.moves.length - 1].c : null;
-      room.updatedAt = now();
-      saveData();
-      return sendJson(res, 200, publicRoom(room));
+      return sendJson(res, 410, { error: 'undo_removed' });
     }
 
     // GET /api/rooms/:code/chat

@@ -70,7 +70,7 @@ ngay, nước O chỉ lưu sau khi hết độ trễ) nên người chơi và ad
 **Không hiện bất kỳ dấu hiệu đang suy nghĩ nào trên màn hình** — không có
 chữ "đang suy nghĩ…", không đổi trạng thái, không đổi màu quân. Màn hình
 chỉ im lặng chờ rồi quân O xuất hiện. Trong lúc chờ, bàn cờ khóa tạm thời
-(đánh chồng nước sẽ bị từ chối `ai_thinking`), nút Ván mới / Đi lại cũng
+(đánh chồng nước sẽ bị từ chối `ai_thinking`), nút Ván mới cũng
 khóa tới khi AI đi xong. Lưu ý: nếu server khởi động lại đúng lúc AI đang
 chờ thì nước X vẫn còn, AI sẽ đi nốt sau khi server lên lại.
 
@@ -136,9 +136,9 @@ API (token qua connector, không push bằng git CLI vì token không đọc đ�
   làm dự phòng, cùng logic với 2 endpoint POST trên.
 - `GET /api/rooms/:code` — trạng thái phòng
 - `POST /api/rooms/:code/join {name}` — nhập tên 1 lần
-- `POST /api/rooms/:code/move {r,c}` — đánh 1 nước (server trả cả nước O của SUSU sau độ trễ "suy nghĩ" im lặng, xem mục trên; đánh chồng trong lúc AI đang chờ → 409 `ai_thinking`, Ván mới / Đi lại lúc đó cũng 409 `ai_thinking`)
+- `POST /api/rooms/:code/move {r,c}` — đánh 1 nước (server trả cả nước O của SUSU sau độ trễ "suy nghĩ" im lặng, xem mục trên; đánh chồng trong lúc AI đang chờ → 409 `ai_thinking`, Ván mới lúc đó cũng 409 `ai_thinking`)
 - `POST /api/rooms/:code/new` — ván mới (giữ tỉ số)
-- `POST /api/rooms/:code/undo` — đi lại 1 cặp nước
+- `POST /api/rooms/:code/undo` — ĐÃ BỎ từ 08/12/2026 theo yêu cầu của anh Vương, luôn trả 410 `undo_removed` (không còn tính năng đi lại)
 - `GET|POST /api/rooms/:code/chat` — chat theo phòng
 - `POST /api/rooms/:code/chat/media` — gửi ảnh/video vào chat (multipart:
   trường `sender` = player/admin + file `file`; ảnh tối đa 3MB, video tối

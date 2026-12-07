@@ -215,8 +215,7 @@ function renderRoom(code) {
       '<p class="status" id="status"></p>' +
       '<p class="muted">Hòa: <span id="scoreDraw">0</span> ván · ' + stateLabel(room.state) + '</p>' +
       '<div class="controls" style="justify-content:flex-start;margin-top:12px">' +
-      '<button class="btn small" id="btnNew" type="button">Ván mới</button>' +
-      '<button class="btn ghost small" id="btnUndo" type="button">Đi lại</button></div>' +
+      '<button class="btn small" id="btnNew" type="button">Ván mới</button></div>' +
       '</aside>' +
       '<section class="board-col"><div class="board-frame"><div class="board" id="board"></div></div>' +
       '<div class="panel chat" style="width:100%;margin-bottom:0"><h2>Chat với nhau 💬</h2>' +
@@ -238,10 +237,6 @@ function renderRoom(code) {
           if (thinking) return;
           room = await api('/api/rooms/' + code + '/new', { method: 'POST' });
           paint();
-        });
-        document.getElementById('btnUndo').addEventListener('click', async () => {
-          if (thinking) return;
-          try { room = await api('/api/rooms/' + code + '/undo', { method: 'POST' }); paint(); } catch (_) {}
         });
         document.getElementById('chatForm').addEventListener('submit', async (e) => {
           e.preventDefault();
@@ -268,7 +263,6 @@ function renderRoom(code) {
     document.getElementById('scoreYou').textContent = room.scores.you;
     document.getElementById('scoreSusu').textContent = room.scores.susu;
     document.getElementById('scoreDraw').textContent = room.scores.draw;
-    document.getElementById('btnUndo').disabled = thinking || !room.moves.length;
     document.getElementById('cardYou').classList.toggle('active', canPlay);
   }
   async function onCell(r, c) {
@@ -320,10 +314,6 @@ function renderRoom(code) {
         if (thinking) return;
         room = await api('/api/rooms/' + code + '/new', { method: 'POST' });
         paint();
-      });
-      document.getElementById('btnUndo').addEventListener('click', async () => {
-        if (thinking) return;
-        try { room = await api('/api/rooms/' + code + '/undo', { method: 'POST' }); paint(); } catch (_) {}
       });
       document.getElementById('chatForm').addEventListener('submit', async (e) => {
         e.preventDefault();
