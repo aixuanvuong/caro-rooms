@@ -16,12 +16,27 @@ const N = 15;
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const DATA_PATH = process.env.CARO_DATA || path.join(__dirname, 'data.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
+/* File media trong chat: lưu trên disk (không nhét vào data.json để khỏi
+ * phình file), chỉ lưu metadata (id, phòng, loại, dung lượng) vào data.json.
+ * Ảnh tối đa 3MB, video tối đa 15MB. */
+const UPLOADS_DIR = process.env.CARO_UPLOADS || path.join(__dirname, 'uploads');
+const MEDIA_LIMITS = { image: 3 * 1024 * 1024, video: 15 * 1024 * 1024 };
+/* Loại file cho phép + kiểm tra "magic bytes" ở đầu file để khỏi bị lừa
+ * bằng đuôi file / Content-Type giả (vd file .exe đổi tên thành .jpg). */
+const MEDIA_TYPES = {
+  'image/jpeg': { ext: 'jpg', kind: 'image', magic: b => b.length >= 3 && b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF },
+  'image/png': { ext: 'png', kind: 'image', magic: b => b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47 },
+  'image/webp': { ext: 'webp', kind: 'image', magic: b => b.length >= 12 && b.slice(0, 4).toString('latin1') === 'RIFF' && b.slice(8, 12).toString('latin1') === 'WEBP' },
+  'image/gif': { ext: 'gif', kind: 'image', magic: b => b.length >= 6 && b.slice(0, 6).toString('latin1').indexOf('GIF8') === 0 },
+  'video/mp4': { ext: 'mp4', kind: 'video', magic: b => b.length >= 8 && b.slice(4, 8).toString('latin1') === 'ftyp' },
+  'video/webm': { ext: 'webm', kind: 'video', magic: b => b.length >= 4 && b[0] === 0x1A && b[1] === 0x45 && b[2] === 0xDF && b[3] === 0xA3 },
+};
 const CODE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789'; // không 0/O/1/l cho dễ đọc
 const SESSION_DAYS = 7;
 
 /* ---------------- dữ liệu ---------------- */
 function emptyData() {
-  return { admin: null, rooms: {}, chats: {}, sessions: [] };
+  return { admin: null, rooms: {}, chats: {}, sessions: [], media: {} };
 }
 let data = emptyData();
 function loadData() {
@@ -33,6 +48,7 @@ function loadData() {
       data.rooms = data.rooms || {};
       data.chats = data.chats || {};
       data.sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      data.media = data.media || {}; // id -> {code, filename, mime, size, ts}
     }
   } catch (e) {
     try { fs.renameSync(DATA_PATH, DATA_PATH + '.bak-' + Date.now()); } catch (_) {}
@@ -124,11 +140,37 @@ function publicRoom(room) {
  * cũng tự hiện đúng tên AI hiện tại của phòng. */
 function chatMessages(room) {
   const ai = room.aiName || 'SUSU';
-  return (data.chats[room.code] || []).slice(-100).map(m => ({
+  return (data.chats[room.code] || []).slice(-100).map(m => publicMessage(room, m));
+}
+
+/* 1 tin chat trả về cho client — tin media kèm mediaId/mime/size để client
+ * hiện ảnh/video qua /api/media/:id; tin chữ thì type='text'. */
+function publicMessage(room, m) {
+  return {
     id: m.id, sender: m.sender,
-    name: m.sender === 'admin' ? ai : (m.name || room.playerName),
-    text: m.text, ts: m.ts,
-  }));
+    name: m.sender === 'admin' ? (room.aiName || 'SUSU') : (m.name || room.playerName),
+    text: m.text || '', ts: m.ts,
+    type: m.type || 'text',
+    mediaId: m.mediaId || null, mime: m.mime || null, size: m.size || 0,
+  };
+}
+
+/* Thêm 1 tin vào chat của phòng, giữ tối đa 200 tin. Tin media nào bị
+ * cắt khỏi khung chat thì xóa luôn file + metadata của nó để khỏi rác. */
+function appendChat(code, msg) {
+  data.chats[code] = data.chats[code] || [];
+  data.chats[code].push(msg);
+  while (data.chats[code].length > 200) {
+    const old = data.chats[code].shift();
+    if (old && old.mediaId) deleteMedia(old.mediaId);
+  }
+}
+function deleteMedia(mediaId) {
+  const meta = data.media && data.media[mediaId];
+  if (meta) {
+    try { fs.unlinkSync(path.join(UPLOADS_DIR, meta.code, meta.filename)); } catch (_) {}
+    delete data.media[mediaId];
+  }
 }
 
 /* Xóa phòng (dùng chung cho cả DELETE cũ và POST mới — POST là đường chính
@@ -137,6 +179,14 @@ function deleteRoom(code) {
   if (!data.rooms[code]) return false;
   delete data.rooms[code];
   delete data.chats[code];
+  // Xóa cả file media + metadata của phòng (ảnh/video trong chat cũng mất
+  // theo phòng, link /api/media/:id của phòng đã xóa sẽ 404).
+  if (data.media) {
+    for (const id of Object.keys(data.media)) {
+      if (data.media[id].code === code) deleteMedia(id);
+    }
+  }
+  try { fs.rmSync(path.join(UPLOADS_DIR, code), { recursive: true, force: true }); } catch (_) {}
   saveData();
   return true;
 }
@@ -144,6 +194,8 @@ function deleteAllRooms() {
   const n = Object.keys(data.rooms).length;
   data.rooms = {};
   data.chats = {};
+  data.media = {};
+  try { fs.rmSync(UPLOADS_DIR, { recursive: true, force: true }); } catch (_) {}
   saveData();
   return n;
 }
@@ -161,7 +213,7 @@ function adminRoomsList() {
         state: roomState(r), winner: r.winner, scores: r.scores,
         movesCount: r.moves.length, createdAt: r.createdAt, updatedAt: r.updatedAt,
         lastChatAt: last ? last.ts : null,
-        lastChatText: last ? last.text.slice(0, 80) : null,
+        lastChatText: last ? (last.type === 'image' ? '📷 Đã gửi ảnh' : last.type === 'video' ? '🎬 Đã gửi video' : (last.text || '').slice(0, 80)) : null,
         lastChatSender: last ? last.sender : null,
       };
     });
@@ -334,6 +386,63 @@ function readBody(req) {
     req.on('error', reject);
   });
 }
+/* Đọc body thô (cho upload multipart) — giới hạn 16MB (video tối đa 15MB
+ * + phần overhead của form). Trả về Buffer, không parse JSON. */
+function readRawBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    let done = false;
+    req.on('data', c => {
+      size += c.length;
+      if (size > maxBytes && !done) {
+        done = true;
+        reject(new Error('body_too_large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => { if (!done) resolve(Buffer.concat(chunks)); });
+    req.on('error', e => { if (!done) reject(e); });
+  });
+}
+/* Parser multipart/form-data tối thiểu (chỉ dùng Buffer có sẵn, không npm):
+ * trả về { fields: {tên: giá trị chuỗi}, files: [{name, filename,
+ * contentType, data: Buffer}] }. Chỉ cần đủ cho form gửi chat media
+ * (1 file + 1 trường sender); form nào lệch cấu trúc thì báo lỗi. */
+function parseMultipart(buf, boundary) {
+  const delim = Buffer.from('--' + boundary);
+  const fields = {};
+  const files = [];
+  let pos = 0;
+  while (true) {
+    const start = buf.indexOf(delim, pos);
+    if (start === -1) break;
+    let p = start + delim.length;
+    if (buf.slice(p, p + 2).toString('latin1') === '--') break; // delimiter cuối
+    if (buf.slice(p, p + 2).toString('latin1') === '\r\n') p += 2;
+    const headerEnd = buf.indexOf('\r\n\r\n', p);
+    if (headerEnd === -1) throw new Error('bad_multipart');
+    const headers = buf.slice(p, headerEnd).toString('latin1');
+    const bodyStart = headerEnd + 4;
+    const next = buf.indexOf(delim, bodyStart);
+    if (next === -1) throw new Error('bad_multipart');
+    let bodyEnd = next - 2; // trừ \r\n trước delimiter
+    if (bodyEnd < bodyStart) bodyEnd = bodyStart;
+    const partData = buf.slice(bodyStart, bodyEnd);
+    const disp = /name="([^"]*)"(?:;\s*filename="([^"]*)")?/.exec(headers);
+    if (!disp) throw new Error('bad_multipart');
+    const ct = (/content-type:\s*([^\r\n]+)/i.exec(headers) || [])[1];
+    if (disp[2] !== undefined) {
+      files.push({ name: disp[1], filename: disp[2], contentType: (ct || '').trim().toLowerCase(), data: partData });
+    } else {
+      fields[disp[1]] = partData.toString('utf8');
+    }
+    pos = next;
+  }
+  return { fields, files };
+}
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml' };
 
 /* ---------------- API ---------------- */
@@ -346,6 +455,37 @@ async function handleApi(req, res, pathname) {
   // GET /api/health
   if (req.method === 'GET' && pathname === '/api/health') {
     return sendJson(res, 200, { ok: true, rooms: Object.keys(data.rooms).length, time: now() });
+  }
+
+  // GET /api/media/:id — phục vụ ảnh/video trong chat.
+  // Không để lộ đường dẫn file thật trên disk (client chỉ biết mediaId);
+  // phòng đã xóa thì media cũng 404 theo. Trả inline (không attachment)
+  // để trình duyệt hiện trực tiếp, không bật hộp tải về. Hỗ trợ Range
+  // để video tua được. Chặn tải tuyệt đối là không thể trên web — xem README.
+  if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'media' && parts[2]) {
+    const meta = (data.media || {})[parts[2]];
+    if (!meta || !data.rooms[meta.code]) return sendJson(res, 404, { error: 'media_not_found' });
+    const filePath = path.join(UPLOADS_DIR, meta.code, meta.filename);
+    if (!filePath.startsWith(UPLOADS_DIR)) return sendJson(res, 403, { error: 'forbidden' });
+    let stat;
+    try { stat = fs.statSync(filePath); } catch (_) { return sendJson(res, 404, { error: 'media_not_found' }); }
+    const base = { 'Content-Type': meta.mime, 'Content-Disposition': 'inline', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=3600', 'Accept-Ranges': 'bytes' };
+    const range = req.headers.range;
+    if (range) {
+      const m = /bytes=(\d*)-(\d*)/.exec(range);
+      if (m) {
+        const start = m[1] ? parseInt(m[1], 10) : 0;
+        const end = m[2] ? Math.min(parseInt(m[2], 10), stat.size - 1) : stat.size - 1;
+        if (!isNaN(start) && !isNaN(end) && start <= end && start < stat.size) {
+          res.writeHead(206, Object.assign({}, base, { 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Content-Length': end - start + 1 }));
+          fs.createReadStream(filePath, { start, end }).pipe(res);
+          return;
+        }
+      }
+    }
+    res.writeHead(200, Object.assign({}, base, { 'Content-Length': stat.size }));
+    fs.createReadStream(filePath).pipe(res);
+    return;
   }
 
   // GET /api/admin/me
@@ -557,8 +697,9 @@ async function handleApi(req, res, pathname) {
       return sendJson(res, 200, { messages: chatMessages(room) });
     }
 
-    // POST /api/rooms/:code/chat {sender, text}
-    if (req.method === 'POST' && parts[3] === 'chat') {
+    // POST /api/rooms/:code/chat {sender, text} (đúng 4 phần — đường
+    // /chat/media ở dưới có 5 phần, không được để handler này bắt nhầm)
+    if (req.method === 'POST' && parts[3] === 'chat' && parts.length === 4) {
       if (!rateLimit('chat:' + ip, 30, 60000)) return sendJson(res, 429, { error: 'too_fast' });
       const body = await readBody(req);
       const sender = body.sender;
@@ -574,14 +715,70 @@ async function handleApi(req, res, pathname) {
       const msg = {
         id: crypto.randomBytes(8).toString('hex'),
         sender, name: sender === 'admin' ? (room.aiName || 'SUSU') : room.playerName,
-        text, ts: now(),
+        text, ts: now(), type: 'text',
       };
-      data.chats[code] = data.chats[code] || [];
-      data.chats[code].push(msg);
-      if (data.chats[code].length > 200) data.chats[code] = data.chats[code].slice(-200);
+      appendChat(code, msg);
       room.updatedAt = now();
       saveData();
-      return sendJson(res, 200, { ok: true, message: msg });
+      return sendJson(res, 200, { ok: true, message: publicMessage(room, msg) });
+    }
+
+    // POST /api/rooms/:code/chat/media — gửi ảnh/video vào chat (multipart).
+    // Cả người chơi (sender=player) và admin (sender=admin) đều dùng được.
+    // Ảnh tối đa 3MB, video tối đa 15MB; chỉ nhận đúng 6 loại mime trong
+    // MEDIA_TYPES và phải khớp magic bytes. File lưu trên disk
+    // uploads/<code>/<mediaId>.<ext>, data.json chỉ giữ metadata.
+    if (req.method === 'POST' && parts[3] === 'chat' && parts[4] === 'media') {
+      if (!rateLimit('chatmedia:' + ip, 10, 600000)) return sendJson(res, 429, { error: 'too_fast' });
+      const ctype = req.headers['content-type'] || '';
+      const bm = /multipart\/form-data;\s*boundary=(?:"([^"]+)"|([^;]+))/.exec(ctype);
+      if (!bm) return sendJson(res, 400, { error: 'need_multipart' });
+      let raw;
+      try { raw = await readRawBody(req, 16 * 1024 * 1024); }
+      catch (e) { return sendJson(res, e.message === 'body_too_large' ? 413 : 400, { error: 'file_too_large' }); }
+      let parsed;
+      try { parsed = parseMultipart(raw, (bm[1] || bm[2]).trim()); }
+      catch (_) { return sendJson(res, 400, { error: 'bad_multipart' }); }
+      const sender = parsed.fields.sender;
+      if (sender === 'admin') {
+        if (!isAdmin) return sendJson(res, 401, { error: 'need_login' });
+      } else if (sender === 'player') {
+        if (!room.playerName) return sendJson(res, 409, { error: 'need_name' });
+      } else {
+        return sendJson(res, 400, { error: 'bad_sender' });
+      }
+      const file = parsed.files.find(f => f.name === 'file');
+      if (!file || !file.data.length) return sendJson(res, 400, { error: 'file_required' });
+      // Loại file: ưu tiên Content-Type do trình duyệt gửi; nếu nó chung
+      // chung (vd application/octet-stream — một số client gửi thế) thì
+      // đoán lại từ magic bytes ở đầu file.
+      let info = MEDIA_TYPES[file.contentType];
+      if (!info || !info.magic(file.data)) {
+        info = Object.values(MEDIA_TYPES).find(t => t.magic(file.data)) || null;
+      }
+      if (!info) return sendJson(res, 415, { error: 'bad_file_type' });
+      if (file.data.length > MEDIA_LIMITS[info.kind]) return sendJson(res, 413, { error: 'file_too_large' });
+      const mediaId = crypto.randomBytes(12).toString('hex');
+      const filename = mediaId + '.' + info.ext;
+      const dir = path.join(UPLOADS_DIR, code);
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, filename), file.data);
+      } catch (e) {
+        console.error('[caro] ghi file media lỗi:', e.message);
+        return sendJson(res, 500, { error: 'server_error' });
+      }
+      data.media = data.media || {};
+      data.media[mediaId] = { code, filename, mime: file.contentType, size: file.data.length, ts: now() };
+      const msg = {
+        id: crypto.randomBytes(8).toString('hex'),
+        sender, name: sender === 'admin' ? (room.aiName || 'SUSU') : room.playerName,
+        text: '', ts: now(), type: info.kind, mediaId, mime: file.contentType, size: file.data.length,
+      };
+      appendChat(code, msg);
+      room.updatedAt = now();
+      saveData();
+      return sendJson(res, 200, { ok: true, message: publicMessage(room, msg) });
     }
   }
 

@@ -9,3 +9,6 @@ deploy.py
 deploy-nodaroo.sh
 watch-deploy.sh
 start-caro.sh
+
+# File media trong chat (chi tren may chu, khong day len repo).
+uploads/

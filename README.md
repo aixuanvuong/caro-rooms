@@ -36,6 +36,20 @@ tunnel `susu02-mcp`, DNS CNAME `caro` trỏ tunnel susu-02).
   hiện tên AI của phòng đó (vd phòng đặt AI "Bé Na" thì tin admin hiện
   "Bé Na", phòng cũ mặc định SUSU) — cả tin mới lẫn tin cũ đã lưu, vì tên
   được tính lại theo tên AI hiện tại mỗi lần trả chat về.
+- **Gửi ảnh/video trong chat (từ 08/12/2026):** cả người chơi lẫn admin đều
+  có nút 📎 trong ô chat để gửi ảnh (jpg/png/webp/gif, tối đa 3MB) hoặc
+  video (mp4/webm, tối đa 15MB). File quá lớn hoặc sai loại thì báo lỗi rõ
+  ràng. File lưu trên disk máy chủ (`uploads/<mã phòng>/`), `data.json`
+  chỉ giữ metadata; xóa phòng thì file media của phòng đó cũng mất theo.
+  **Chống tải về ở mức thông thường:** video có `controlsList="nodownload"`
+  + không cho picture-in-picture, ảnh/video không có nút hay link tải,
+  không có thuộc tính `download`, chặn chuột phải / nhấn giữ lâu và kéo-thả
+  trong khung chat, chặn Ctrl/Cmd+S khi đang ở trong khung chat, media phục
+  vụ qua `/api/media/:id` (không lộ đường dẫn file thật, phòng đã xóa thì
+  404). **Giới hạn trung thực: không chặn tuyệt đối 100% được** — trình
+  duyệt vẫn mở được video bằng đường link trực tiếp nếu ai đó xem source,
+  và người dùng vẫn chụp màn hình được; web không có cách nào chặn chụp màn
+  hình (đã giải thích với anh Vương, anh chốt bỏ phần chống chụp hình).
 
 ## Luật chơi
 
@@ -126,6 +140,12 @@ API (token qua connector, không push bằng git CLI vì token không đọc đ�
 - `POST /api/rooms/:code/new` — ván mới (giữ tỉ số)
 - `POST /api/rooms/:code/undo` — đi lại 1 cặp nước
 - `GET|POST /api/rooms/:code/chat` — chat theo phòng
+- `POST /api/rooms/:code/chat/media` — gửi ảnh/video vào chat (multipart:
+  trường `sender` = player/admin + file `file`; ảnh tối đa 3MB, video tối
+  đa 15MB; chỉ nhận jpg/png/webp/gif/mp4/webm và phải khớp magic bytes;
+  file quá lớn → 413, sai loại → 415)
+- `GET /api/media/:id` — xem ảnh/video trong chat (inline, hỗ trợ Range
+  để tua video; phòng đã xóa → 404)
 - `GET /api/admin/rooms` — danh sách phòng (cần đăng nhập)
 - `POST /api/admin/setup|login|logout|change-password` — mật khẩu admin
 

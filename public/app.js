@@ -32,6 +32,110 @@ function roomLink(code) { return location.origin + '/room/' + code; }
 /* Tên AI của phòng — phòng cũ chưa có trường aiName thì mặc định SUSU. */
 function aiName(room) { return (room && room.aiName) || 'SUSU'; }
 
+/* Chống tải media trong chat ở mức thông thường trên web: chặn chuột phải /
+ * nhấn giữ lâu và kéo-thả ảnh/video trong khung chat, chặn Ctrl/Cmd+S khi
+ * con trỏ đang ở trong khung chat. Đây KHÔNG phải chống chụp màn hình —
+ * web không chặn được chụp màn hình (người dùng vẫn chụp được bằng phím
+ * hệ thống), chỉ chặn các cách tải thông thường; xem README. */
+document.addEventListener('contextmenu', (e) => {
+  if (e.target && e.target.closest && e.target.closest('.chat-log')) e.preventDefault();
+});
+document.addEventListener('dragstart', (e) => {
+  if (e.target && e.target.closest && e.target.closest('.chat-log')) e.preventDefault();
+});
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
+    if (e.target && e.target.closest && e.target.closest('.chat-log, .chat-form')) e.preventDefault();
+  }
+});
+
+/* 1 tin chat -> element DOM. mineSender: bên nào là "mình" trong khung chat
+ * đang xem ('player' ở phòng chơi, 'admin' ở chi tiết phòng admin) để
+ * căn phải tin của mình. Tin media (ảnh/video) hiện qua /api/media/:id,
+ * không có nút/link tải, không có thuộc tính download; video có
+ * controlsList="nodownload" + không cho picture-in-picture. */
+function chatMsgEl(m, mineSender) {
+  const mine = mineSender || 'player';
+  const div = document.createElement('div');
+  div.className = 'chat-msg' + (m.sender === mine ? ' mine' : '') + (m.sender === 'admin' ? ' admin' : '');
+  const meta = document.createElement('div');
+  meta.className = 'meta';
+  meta.textContent = m.name + ' · ' + timeStr(m.ts);
+  div.appendChild(meta);
+  if ((m.type === 'image' || m.type === 'video') && m.mediaId) {
+    if (m.type === 'image') {
+      const img = document.createElement('img');
+      img.className = 'chat-media';
+      img.src = '/api/media/' + m.mediaId;
+      img.alt = 'Ảnh trong chat';
+      img.draggable = false;
+      div.appendChild(img);
+    } else {
+      const v = document.createElement('video');
+      v.className = 'chat-media';
+      v.src = '/api/media/' + m.mediaId;
+      v.controls = true;
+      v.preload = 'metadata';
+      v.playsInline = true;
+      v.setAttribute('controlsList', 'nodownload');
+      v.disablePictureInPicture = true;
+      v.draggable = false;
+      div.appendChild(v);
+    }
+  } else {
+    const txt = document.createElement('div');
+    txt.textContent = m.text || '';
+    div.appendChild(txt);
+  }
+  return div;
+}
+
+/* Gửi 1 file ảnh/video vào chat của phòng. Giới hạn client (server kiểm
+ * lại): ảnh tối đa 3MB, video tối đa 15MB. */
+async function uploadChatMedia(code, sender, file, btn, onSent) {
+  const isVideo = file.type.indexOf('video/') === 0;
+  const limit = isVideo ? 15 * 1024 * 1024 : 3 * 1024 * 1024;
+  if (file.size > limit) {
+    alert(isVideo ? 'Video tối đa 15MB thôi nhé.' : 'Ảnh tối đa 3MB thôi nhé.');
+    return;
+  }
+  const fd = new FormData();
+  fd.append('sender', sender);
+  fd.append('file', file);
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Đang gửi…';
+  try {
+    const res = await fetch('/api/rooms/' + code + '/chat/media', { method: 'POST', body: fd });
+    let d = {};
+    try { d = await res.json(); } catch (_) {}
+    if (!res.ok) throw new Error(d.error || ('http_' + res.status));
+    if (onSent) onSent();
+  } catch (e) {
+    const msg = e.message === 'file_too_large' ? 'File quá lớn. Ảnh tối đa 3MB, video tối đa 15MB nhé.'
+      : e.message === 'bad_file_type' ? 'Chỉ gửi được ảnh (jpg/png/webp/gif) hoặc video (mp4/webm) thôi nhé.'
+      : e.message === 'too_fast' ? 'Bạn gửi nhanh quá, chờ một lúc rồi gửi lại nhé.'
+      : 'Không gửi được file, thử lại nhé. (' + e.message + ')';
+    alert(msg);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+/* Gắn nút đính kèm trong 1 form chat: input file ẩn trong label 📎. */
+function bindChatAttach(formEl, code, sender, onSent) {
+  if (!formEl) return;
+  const input = formEl.querySelector('.attach-input');
+  const btn = formEl.querySelector('.attach-btn');
+  if (!input || !btn) return;
+  input.addEventListener('change', () => {
+    const f = input.files && input.files[0];
+    input.value = '';
+    if (f) uploadChatMedia(code, sender, f, btn, onSent);
+  });
+}
+
 /* ---------------- trang chủ ----------------
  * Từ 08/12/2026, theo ý anh Vương: trang chủ `/` TRẮNG hoàn toàn, không
  * còn nội dung gì cho khách (không danh sách phòng, không form tạo phòng,
@@ -117,7 +221,7 @@ function renderRoom(code) {
       '<section class="board-col"><div class="board-frame"><div class="board" id="board"></div></div>' +
       '<div class="panel chat" style="width:100%;margin-bottom:0"><h2>Chat với nhau 💬</h2>' +
       '<div class="chat-log" id="chatLog"><p class="muted">Chưa có tin nhắn nào. ' + esc(aiName(room)) + ' có thể nhắn với bạn ở đây bất cứ lúc nào.</p></div>' +
-      '<form class="chat-form" id="chatForm"><input type="text" id="chatInput" maxlength="500" placeholder="Nhắn gì đó…" autocomplete="off" /><button class="btn" type="submit">Gửi</button></form>' +
+      '<form class="chat-form" id="chatForm"><label class="btn ghost small attach-btn" title="Gửi ảnh/video">📎<input type="file" class="attach-input" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm" hidden /></label><input type="text" id="chatInput" maxlength="500" placeholder="Nhắn gì đó…" autocomplete="off" /><button class="btn" type="submit">Gửi</button></form>' +
       '</div></section></div>';
   }
 
@@ -147,6 +251,7 @@ function renderRoom(code) {
           inp.value = '';
           try { await api('/api/rooms/' + code + '/chat', { method: 'POST', body: JSON.stringify({ sender: 'player', text }) }); loadChat(); } catch (_) {}
         });
+        bindChatAttach(document.getElementById('chatForm'), code, 'player', loadChat);
       }
       paint();
       loadChat();
@@ -184,17 +289,7 @@ function renderRoom(code) {
       if (!d.messages.length) { if (!chatLoaded) log.innerHTML = '<p class="muted">Chưa có tin nhắn nào.</p>'; }
       else {
         log.innerHTML = '';
-        for (const m of d.messages) {
-          const div = document.createElement('div');
-          div.className = 'chat-msg' + (m.sender === 'player' ? ' mine' : ' admin');
-          const meta = document.createElement('div');
-          meta.className = 'meta';
-          meta.textContent = m.name + ' · ' + timeStr(m.ts);
-          const txt = document.createElement('div');
-          txt.textContent = m.text;
-          div.appendChild(meta); div.appendChild(txt);
-          log.appendChild(div);
-        }
+        for (const m of d.messages) log.appendChild(chatMsgEl(m));
         log.scrollTop = log.scrollHeight;
       }
       chatLoaded = true;
@@ -238,6 +333,7 @@ function renderRoom(code) {
         inp.value = '';
         try { await api('/api/rooms/' + code + '/chat', { method: 'POST', body: JSON.stringify({ sender: 'player', text }) }); loadChat(); } catch (_) {}
       });
+      bindChatAttach(document.getElementById('chatForm'), code, 'player', loadChat);
     }
   }
   refresh();
@@ -407,7 +503,7 @@ async function renderAdmin() {
           '<p class="status" id="detailStatus"></p></section>' +
           '<aside class="panel chat" style="margin-bottom:0"><h2>Chat với ' + esc(r.playerName || 'người chơi') + ' 💬</h2>' +
           '<div class="chat-log" id="detailChatLog"></div>' +
-          '<form class="chat-form" id="detailChatForm"><input type="text" id="detailChatInput" maxlength="500" placeholder="Nhắn với người chơi…" autocomplete="off" /><button class="btn" type="submit">Gửi</button></form>' +
+          '<form class="chat-form" id="detailChatForm"><label class="btn ghost small attach-btn" title="Gửi ảnh/video">📎<input type="file" class="attach-input" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm" hidden /></label><input type="text" id="detailChatInput" maxlength="500" placeholder="Nhắn với người chơi…" autocomplete="off" /><button class="btn" type="submit">Gửi</button></form>' +
           '<h2 style="margin-top:16px">Lịch sử nước đi</h2><div class="moves-list" id="detailMoves"></div>' +
           '</aside></div></div>';
         detailCells = buildBoard(document.getElementById('detailBoard'), null);
@@ -420,6 +516,7 @@ async function renderAdmin() {
           inp.value = '';
           try { await api('/api/rooms/' + detailCode + '/chat', { method: 'POST', body: JSON.stringify({ sender: 'admin', text }) }); refreshDetail(); } catch (_) {}
         });
+        bindChatAttach(document.getElementById('detailChatForm'), detailCode, 'admin', refreshDetail);
       }
       renderBoard(detailCells, r, false);
       document.getElementById('detailStatus').textContent = statusText(r);
@@ -429,17 +526,7 @@ async function renderAdmin() {
         if (!r.chat.length) log.innerHTML = '<p class="muted">Chưa có tin nhắn nào.</p>';
         else {
           log.innerHTML = '';
-          for (const m of r.chat) {
-            const div = document.createElement('div');
-            div.className = 'chat-msg' + (m.sender === 'admin' ? ' mine admin' : '');
-            const meta = document.createElement('div');
-            meta.className = 'meta';
-            meta.textContent = m.name + ' · ' + timeStr(m.ts);
-            const txt = document.createElement('div');
-            txt.textContent = m.text;
-            div.appendChild(meta); div.appendChild(txt);
-            log.appendChild(div);
-          }
+          for (const m of r.chat) log.appendChild(chatMsgEl(m, 'admin'));
           log.scrollTop = log.scrollHeight;
         }
       }
