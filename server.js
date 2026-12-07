@@ -658,9 +658,14 @@ async function handleApi(req, res, pathname) {
       return sendJson(res, 200, publicRoom(cur));
     }
 
-    // POST /api/rooms/:code/new — ván mới, giữ tỉ số
+    // POST /api/rooms/:code/new — ván mới, giữ tỉ số.
+    // CHỈ có tác dụng khi ván đang đánh đã xong (có người thắng hoặc hòa)
+    // — từ 08/12/2026 theo yêu cầu của anh Vương. Ván chưa xong (kể cả
+    // đang chờ AI đi) thì trả 409, không reset bàn cờ, để khỏi còn đường
+    // tạo ván mới lén qua API trực tiếp khi đang đánh dở.
     if (req.method === 'POST' && parts[3] === 'new') {
       if (aiPending.has(code)) return sendJson(res, 409, { error: 'ai_thinking', room: publicRoom(room) });
+      if (!room.winner) return sendJson(res, 409, { error: 'game_not_finished', room: publicRoom(room) });
       room.board = Array(N * N).fill(0);
       room.moves = [];
       room.winner = null;

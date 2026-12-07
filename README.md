@@ -74,6 +74,16 @@ chỉ im lặng chờ rồi quân O xuất hiện. Trong lúc chờ, bàn cờ k
 khóa tới khi AI đi xong. Lưu ý: nếu server khởi động lại đúng lúc AI đang
 chờ thì nước X vẫn còn, AI sẽ đi nốt sau khi server lên lại.
 
+## Nút "Ván mới" — chỉ khi ván đã xong (từ 08/12/2026)
+
+Nút "Ván mới" CHỈ có tác dụng khi ván đang đánh đã xong (có người thắng
+hoặc hòa). Ván đang đánh dở thì nút mờ/khóa, bấm vào không làm gì.
+Server cũng khóa endpoint `POST /api/rooms/:code/new`: ván chưa xong
+(kể cả đang chờ AI đi) thì trả `409 game_not_finished` (đang chờ AI thì
+`409 ai_thinking`), không reset bàn cờ; chỉ khi ván đã xong mới reset bàn
+và giữ nguyên tỉ số. Nhờ vậy không còn đường tạo ván mới lén qua API trực
+tiếp khi đang đánh dở.
+
 ## Mật khẩu admin — lần đầu
 
 Lần đầu vào `/admin` chưa có mật khẩu thì trang sẽ cho **đặt mật khẩu mới**
@@ -137,7 +147,7 @@ API (token qua connector, không push bằng git CLI vì token không đọc đ�
 - `GET /api/rooms/:code` — trạng thái phòng
 - `POST /api/rooms/:code/join {name}` — nhập tên 1 lần
 - `POST /api/rooms/:code/move {r,c}` — đánh 1 nước (server trả cả nước O của SUSU sau độ trễ "suy nghĩ" im lặng, xem mục trên; đánh chồng trong lúc AI đang chờ → 409 `ai_thinking`, Ván mới lúc đó cũng 409 `ai_thinking`)
-- `POST /api/rooms/:code/new` — ván mới (giữ tỉ số)
+- `POST /api/rooms/:code/new` — ván mới (giữ tỉ số; CHỈ khi ván đã xong — có người thắng/hòa — ván chưa xong → 409 `game_not_finished`, đang chờ AI → 409 `ai_thinking`)
 - `POST /api/rooms/:code/undo` — ĐÃ BỎ từ 08/12/2026 theo yêu cầu của anh Vương, luôn trả 410 `undo_removed` (không còn tính năng đi lại)
 - `GET|POST /api/rooms/:code/chat` — chat theo phòng
 - `POST /api/rooms/:code/chat/media` — gửi ảnh/video vào chat (multipart:

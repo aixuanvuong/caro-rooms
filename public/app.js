@@ -215,7 +215,7 @@ function renderRoom(code) {
       '<p class="status" id="status"></p>' +
       '<p class="muted">Hòa: <span id="scoreDraw">0</span> ván · ' + stateLabel(room.state) + '</p>' +
       '<div class="controls" style="justify-content:flex-start;margin-top:12px">' +
-      '<button class="btn small" id="btnNew" type="button">Ván mới</button></div>' +
+      '<button class="btn small" id="btnNew" type="button" title="Chỉ dùng được khi ván đã xong">Ván mới</button></div>' +
       '</aside>' +
       '<section class="board-col"><div class="board-frame"><div class="board" id="board"></div></div>' +
       '<div class="panel chat" style="width:100%;margin-bottom:0"><h2>Chat với nhau 💬</h2>' +
@@ -234,8 +234,8 @@ function renderRoom(code) {
         body.innerHTML = roomViewHtml();
         cells = buildBoard(document.getElementById('board'), onCell);
         document.getElementById('btnNew').addEventListener('click', async () => {
-          if (thinking) return;
-          room = await api('/api/rooms/' + code + '/new', { method: 'POST' });
+          if (thinking || !room.winner) return; // chỉ ván đã xong mới được ván mới
+          try { room = await api('/api/rooms/' + code + '/new', { method: 'POST' }); } catch (_) {}
           paint();
         });
         document.getElementById('chatForm').addEventListener('submit', async (e) => {
@@ -259,6 +259,10 @@ function renderRoom(code) {
     if (!cells || !room) return;
     const canPlay = !room.winner && !thinking;
     renderBoard(cells, room, canPlay);
+    // Nút "Ván mới" CHỈ sáng khi ván đã xong (có người thắng hoặc hòa);
+    // ván đang đánh dở thì mờ/khóa — từ 08/12/2026 theo ý anh Vương.
+    const btnNew = document.getElementById('btnNew');
+    if (btnNew) btnNew.disabled = !room.winner || thinking;
     document.getElementById('status').textContent = statusText(room);
     document.getElementById('scoreYou').textContent = room.scores.you;
     document.getElementById('scoreSusu').textContent = room.scores.susu;
@@ -311,8 +315,8 @@ function renderRoom(code) {
     });
     function wireRoomButtons() {
       document.getElementById('btnNew').addEventListener('click', async () => {
-        if (thinking) return;
-        room = await api('/api/rooms/' + code + '/new', { method: 'POST' });
+        if (thinking || !room.winner) return; // chỉ ván đã xong mới được ván mới
+        try { room = await api('/api/rooms/' + code + '/new', { method: 'POST' }); } catch (_) {}
         paint();
       });
       document.getElementById('chatForm').addEventListener('submit', async (e) => {
