@@ -29,6 +29,8 @@ function stateTag(state) {
   return '<span class="tag ' + state + '">' + stateLabel(state) + '</span>';
 }
 function roomLink(code) { return location.origin + '/room/' + code; }
+/* Tên AI của phòng — phòng cũ chưa có trường aiName thì mặc định SUSU. */
+function aiName(room) { return (room && room.aiName) || 'SUSU'; }
 
 /* ---------------- trang chủ ----------------
  * Từ 08/12/2026, theo ý anh Vương: trang chủ `/` TRẮNG hoàn toàn, không
@@ -73,8 +75,9 @@ function renderBoard(cells, room, canPlay) {
   boardEl.classList.toggle('human-turn', !!canPlay);
 }
 function statusText(room) {
-  if (room.winner === 'X') return 'Bạn thắng rồi! 🎉 Năm quân X thẳng hàng — SUSU thua tâm phục khẩu phục!';
-  if (room.winner === 'O') return 'SUSU thắng ván này 😎 Chơi lại ván nữa để phục thù nhé!';
+  const ai = aiName(room);
+  if (room.winner === 'X') return 'Bạn thắng rồi! 🎉 Năm quân X thẳng hàng — ' + ai + ' thua tâm phục khẩu phục!';
+  if (room.winner === 'O') return ai + ' thắng ván này 😎 Chơi lại ván nữa để phục thù nhé!';
   if (room.winner === 'draw') return 'Hòa rồi! Bàn cờ kín mít mà không ai thắng 🤝';
   return 'Tới lượt bạn — đặt quân X nhé! ✨';
 }
@@ -95,11 +98,11 @@ function renderRoom(code) {
 
   function roomViewHtml() {
     return '<div class="room-grid">' +
-      '<aside class="panel"><h2>' + esc(room.playerName || 'Phòng ' + code) + ' đấu với SUSU 🥰</h2>' +
+      '<aside class="panel"><h2>' + esc(room.playerName || 'Phòng ' + code) + ' đấu với ' + esc(aiName(room)) + ' 🥰</h2>' +
       '<p class="sub">Mã phòng: <b>' + esc(code) + '</b></p>' +
       '<div class="players">' +
       '<div class="player you active" id="cardYou"><div class="who">' + esc(room.playerName || 'Bạn') + '</div><div class="mark-big">X</div><div class="wins">Thắng <b id="scoreYou">0</b></div></div>' +
-      '<div class="player susu" id="cardSusu"><div class="who">SUSU</div><div class="mark-big">O</div><div class="wins">Thắng <b id="scoreSusu">0</b></div></div>' +
+      '<div class="player susu" id="cardSusu"><div class="who">' + esc(aiName(room)) + '</div><div class="mark-big">O</div><div class="wins">Thắng <b id="scoreSusu">0</b></div></div>' +
       '</div>' +
       '<p class="status" id="status"></p>' +
       '<p class="muted">Hòa: <span id="scoreDraw">0</span> ván · ' + stateLabel(room.state) + '</p>' +
@@ -152,7 +155,7 @@ function renderRoom(code) {
     if (!cells || !room) return;
     const canPlay = !room.winner && !thinking;
     renderBoard(cells, room, canPlay);
-    document.getElementById('status').textContent = thinking ? 'SUSU đang nghĩ…' : statusText(room);
+    document.getElementById('status').textContent = thinking ? aiName(room) + ' đang nghĩ…' : statusText(room);
     document.getElementById('scoreYou').textContent = room.scores.you;
     document.getElementById('scoreSusu').textContent = room.scores.susu;
     document.getElementById('scoreDraw').textContent = room.scores.draw;
@@ -196,8 +199,7 @@ function renderRoom(code) {
   }
   function renderJoin() {
     clearInterval(roomTimer);
-    body.innerHTML = '<div class="panel"><h2>Chào bạn, đây là phòng đấu với SUSU 🥰</h2>' +
-      '<p class="sub">Nhập tên của bạn 1 lần để hiển thị trong phòng (anh Vương sẽ thấy tên này). Sau đó bạn cầm X đi trước, SUSU cầm O.</p>' +
+    body.innerHTML = '<div class="panel"><h2>Chào bạn, đây là phòng đấu với ' + esc(aiName(room)) + ' 🥰</h2>' +
       '<form id="joinForm"><div class="row"><input type="text" id="joinName" maxlength="30" placeholder="Tên của bạn, vd: Lan" autocomplete="off" style="flex:1;min-width:200px" />' +
       '<button class="btn" type="submit">Vào phòng chơi</button></div><p class="err" id="joinErr"></p></form></div>';
     document.getElementById('joinForm').addEventListener('submit', async (e) => {
@@ -283,8 +285,9 @@ async function renderAdmin() {
   // Dashboard
   app.innerHTML = '<div class="topbar"><h1>Admin — các phòng chơi 👑</h1><div class="row"><a href="/">Trang chủ</a><button class="btn ghost small" id="btnLogout" type="button">Đăng xuất</button></div></div>' +
     '<div class="panel"><h2>Tạo phòng mới</h2>' +
-    '<p class="sub">Mỗi lần bấm là 1 phòng mới với ID ngẫu nhiên, anh copy link gửi cho 1 người. Ghi chú để nhớ phòng này gửi cho ai (chỉ anh thấy).</p>' +
+    '<p class="sub">Mỗi lần bấm là 1 phòng mới với ID ngẫu nhiên, anh copy link gửi cho 1 người. Ghi chú để nhớ phòng này gửi cho ai (chỉ anh thấy). Tên AI để trống là SUSU.</p>' +
     '<form id="mkForm"><div class="row"><input type="text" id="mkNote" maxlength="60" placeholder="Ghi chú: gửi cho ai? (vd: Lan)" style="flex:1;min-width:200px" />' +
+    '<input type="text" id="mkAiName" maxlength="30" placeholder="Tên AI (để trống = SUSU)" style="flex:1;min-width:160px" />' +
     '<button class="btn" type="submit">＋ Tạo phòng mới</button></div><p class="err" id="mkErr"></p><p class="ok-msg" id="mkOk"></p></form></div>' +
     '<div id="roomList"><p class="sub">Đang tải danh sách phòng…</p></div>' +
     '<div class="panel"><h2>Đổi mật khẩu admin</h2>' +
@@ -300,10 +303,12 @@ async function renderAdmin() {
   document.getElementById('mkForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const note = document.getElementById('mkNote').value.trim();
+    const aiName = document.getElementById('mkAiName').value.trim();
     try {
-      const r = await api('/api/admin/rooms', { method: 'POST', body: JSON.stringify({ note }) });
+      const r = await api('/api/admin/rooms', { method: 'POST', body: JSON.stringify({ note, aiName }) });
       document.getElementById('mkNote').value = '';
-      document.getElementById('mkOk').textContent = 'Đã tạo phòng ' + r.code + ' — link: ' + roomLink(r.code);
+      document.getElementById('mkAiName').value = '';
+      document.getElementById('mkOk').textContent = 'Đã tạo phòng ' + r.code + ' (AI: ' + (r.aiName || 'SUSU') + ') — link: ' + roomLink(r.code);
       document.getElementById('mkErr').textContent = '';
       loadList();
     } catch (ex) { document.getElementById('mkErr').textContent = 'Không tạo được phòng. (' + esc(ex.message) + ')'; }
@@ -336,8 +341,8 @@ async function renderAdmin() {
         const armed = deleteArmedCode === r.code && Date.now() - deleteArmedAt < ARM_MS;
         return '<div class="room-item" data-code="' + esc(r.code) + '">' +
         '<div class="row" style="justify-content:space-between"><span class="code">Phòng ' + esc(r.code) + '</span>' + stateTag(r.state) + '</div>' +
-        '<div style="margin-top:6px">👤 ' + esc(r.playerName || 'chưa có người') + (r.note ? ' · 📝 ' + esc(r.note) : '') + ' · ' + esc(r.createdBy === 'admin' ? 'admin tạo' : 'tự tạo') + '</div>' +
-        '<div class="muted">Thắng: bạn ' + r.scores.you + ' – SUSU ' + r.scores.susu + ' – hòa ' + r.scores.draw + ' · ' + r.movesCount + ' nước đi · cập nhật ' + timeStr(r.updatedAt) + '</div>' +
+        '<div style="margin-top:6px">👤 ' + esc(r.playerName || 'chưa có người') + (r.note ? ' · 📝 ' + esc(r.note) : '') + ' · ' + esc(r.createdBy === 'admin' ? 'admin tạo' : 'tự tạo') + ' · 🤖 AI: ' + esc(r.aiName || 'SUSU') + '</div>' +
+        '<div class="muted">Thắng: bạn ' + r.scores.you + ' – ' + esc(r.aiName || 'SUSU') + ' ' + r.scores.susu + ' – hòa ' + r.scores.draw + ' · ' + r.movesCount + ' nước đi · cập nhật ' + timeStr(r.updatedAt) + '</div>' +
         (r.lastChatText ? '<div class="muted">💬 ' + esc(r.lastChatSender === 'admin' ? 'Bạn' : (r.playerName || 'Người chơi')) + ': ' + esc(r.lastChatText) + '</div>' : '') +
         '<div class="link">' + esc(roomLink(r.code)) + ' <button class="btn ghost small" type="button" data-copy="' + esc(r.code) + '">Copy link</button> ' +
         '<button class="btn danger small' + (armed ? ' armed' : '') + '" type="button" data-del="' + esc(r.code) + '">' + (armed ? 'Chắc chắn xóa?' : '🗑 Xóa phòng') + '</button></div>' +
@@ -394,7 +399,7 @@ async function renderAdmin() {
       if (!detailCells) {
         det.innerHTML = '<div class="panel"><div class="row" style="justify-content:space-between"><h2>Phòng ' + esc(r.code) + ' — ' + esc(r.playerName || 'chưa có người') + '</h2>' +
           '<button class="btn ghost small" id="btnCloseDetail" type="button">Đóng</button></div>' +
-          '<p class="sub">' + stateLabel(r.state) + ' · Thắng: bạn ' + r.scores.you + ' – SUSU ' + r.scores.susu + ' – hòa ' + r.scores.draw + ' · ' + (r.note ? 'Ghi chú: ' + esc(r.note) + ' · ' : '') + 'Link: ' + esc(roomLink(r.code)) + '</p>' +
+          '<p class="sub">' + stateLabel(r.state) + ' · Thắng: bạn ' + r.scores.you + ' – ' + esc(aiName(r)) + ' ' + r.scores.susu + ' – hòa ' + r.scores.draw + ' · 🤖 AI: ' + esc(aiName(r)) + ' · ' + (r.note ? 'Ghi chú: ' + esc(r.note) + ' · ' : '') + 'Link: ' + esc(roomLink(r.code)) + '</p>' +
           '<div class="room-grid"><section class="board-col"><div class="board-frame"><div class="board" id="detailBoard"></div></div>' +
           '<p class="status" id="detailStatus"></p></section>' +
           '<aside class="panel chat" style="margin-bottom:0"><h2>Chat với ' + esc(r.playerName || 'người chơi') + ' 💬</h2>' +

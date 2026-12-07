@@ -1,8 +1,10 @@
 'use strict';
 /* Cờ Caro nhiều phòng — server Node.js, chỉ dùng module có sẵn (không npm).
- * Mỗi phòng: 1 người chơi đấu với SUSU (AI chạy ở server, tái dùng engine
- * của game caro cũ). Admin tạo phòng, chia link /room/<code> cho từng người.
- * Trạng thái lưu ở data.json (file JSON) để restart server vẫn còn phòng/chat.
+ * Mỗi phòng: 1 người chơi đấu với AI (chạy ở server, tái dùng engine
+ * của game caro cũ; tên AI mặc định là SUSU, admin có thể đặt tên khác
+ * cho từng phòng lúc tạo phòng). Admin tạo phòng, chia link /room/<code>
+ * cho từng người. Trạng thái lưu ở data.json (file JSON) để restart
+ * server vẫn còn phòng/chat.
  */
 const http = require('http');
 const fs = require('fs');
@@ -60,6 +62,13 @@ function cleanName(s) {
   if (typeof s !== 'string') return '';
   return s.trim().replace(/\s+/g, ' ').slice(0, 30);
 }
+/* Tên AI của phòng: admin đặt lúc tạo phòng, tối đa 30 ký tự,
+ * để trống thì mặc định là SUSU. Phòng cũ chưa có trường này → SUSU. */
+function cleanAiName(s) {
+  if (typeof s !== 'string') return 'SUSU';
+  const n = s.trim().replace(/\s+/g, ' ').slice(0, 30);
+  return n || 'SUSU';
+}
 function inB(r, c) { return r >= 0 && r < N && c >= 0 && c < N; }
 
 /* Thắng: 5 quân liên tiếp qua ô (r,c). Trả mảng index ô thắng hoặc null. */
@@ -84,11 +93,12 @@ function roomState(room) {
   return 'empty';
 }
 
-function newRoom({ createdBy, playerName, note }) {
+function newRoom({ createdBy, playerName, note, aiName }) {
   const code = newCode();
   const t = now();
   const room = {
     code, note: (note || '').slice(0, 60), createdBy,
+    aiName: cleanAiName(aiName),
     playerName: playerName || null, createdAt: t, updatedAt: t,
     board: Array(N * N).fill(0), moves: [], winner: null, winLine: [],
     scores: { you: 0, susu: 0, draw: 0 }, lastMove: null,
@@ -101,6 +111,7 @@ function newRoom({ createdBy, playerName, note }) {
 function publicRoom(room) {
   return {
     code: room.code, createdBy: room.createdBy, playerName: room.playerName,
+    aiName: room.aiName || 'SUSU',
     board: room.board, moves: room.moves, winner: room.winner,
     winLine: room.winLine, scores: room.scores, lastMove: room.lastMove,
     state: roomState(room), updatedAt: room.updatedAt,
@@ -116,6 +127,7 @@ function adminRoomsList() {
       const last = chat[chat.length - 1];
       return {
         code: r.code, note: r.note, createdBy: r.createdBy, playerName: r.playerName,
+        aiName: r.aiName || 'SUSU',
         state: roomState(r), winner: r.winner, scores: r.scores,
         movesCount: r.moves.length, createdAt: r.createdAt, updatedAt: r.updatedAt,
         lastChatAt: last ? last.ts : null,
@@ -307,9 +319,9 @@ async function handleApi(req, res, pathname) {
     if (!isAdmin) return sendJson(res, 401, { error: 'need_login' });
     if (!rateLimit('mkroom:' + ip, 20, 60000)) return sendJson(res, 429, { error: 'too_fast' });
     const body = await readBody(req).catch(() => ({}));
-    const room = newRoom({ createdBy: 'admin', playerName: null, note: String(body.note || '') });
+    const room = newRoom({ createdBy: 'admin', playerName: null, note: String(body.note || ''), aiName: body.aiName });
     saveData();
-    return sendJson(res, 200, { code: room.code });
+    return sendJson(res, 200, { code: room.code, aiName: room.aiName });
   }
 
   // GET /api/admin/rooms — danh sách phòng cho admin
@@ -398,7 +410,7 @@ async function handleApi(req, res, pathname) {
       if (room.board[r * N + c] !== 0) return sendJson(res, 409, { error: 'cell_taken' });
       applyMove(room, r, c, 1); // X của người chơi
       if (!room.winner) {
-        const ai = computeAiMove(room); // O của SUSU (AI server)
+        const ai = computeAiMove(room); // O của AI (server)
         applyMove(room, ai.r, ai.c, 2);
       }
       saveData();

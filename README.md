@@ -14,9 +14,12 @@ tunnel `susu02-mcp`, DNS CNAME `caro` trỏ tunnel susu-02).
 - **Admin tạo phòng:** vào `/admin`, đăng nhập, bấm **Tạo phòng mới** — mỗi lần
   1 phòng với ID ngẫu nhiên 6 ký tự, kèm link đầy đủ
   `https://caro.xv-ai.ggff.net/room/<id>` để copy gửi cho 1 người.
-  Có thể ghi chú "gửi cho ai" (chỉ admin thấy).
+  Có thể ghi chú "gửi cho ai" (chỉ admin thấy) và đặt **tên AI cho phòng**
+  (ô "Tên AI", để trống là SUSU, tối đa 30 ký tự). Tên AI lưu theo từng
+  phòng, hiện trong phòng thay cho SUSU và trong danh sách phòng admin.
 - **Người được chia sẻ:** mở link phòng là vào thẳng phòng đó, nhập tên 1 lần
-  để hiển thị trong phòng, rồi đấu với SUSU. Không cần tự tạo phòng.
+  để hiển thị trong phòng, rồi đấu với AI của phòng (mặc định SUSU, admin có
+  thể đặt tên khác cho từng phòng). Không cần tự tạo phòng.
 - **Tạo phòng mới — chỉ admin:** từ 08/12/2026, `POST /api/rooms` (tự tạo
   phòng) đã tắt, trả `403 admin_only`. Phòng mới chỉ admin tạo trong `/admin`.
 - **Admin xóa phòng:** trong `/admin`, mỗi phòng có nút **🗑 Xóa phòng**,
@@ -33,8 +36,9 @@ tunnel `susu02-mcp`, DNS CNAME `caro` trỏ tunnel susu-02).
 
 ## Luật chơi
 
-Bàn 15×15, 5 quân thắng. Người chơi cầm X đi trước, SUSU cầm O, độ khó KHÓ
+Bàn 15×15, 5 quân thắng. Người chơi cầm X đi trước, AI cầm O, độ khó KHÓ
 (chặn gắt — tái dùng nguyên engine của game caro cũ, chạy ở server).
+Tên AI mặc định là SUSU; admin có thể đặt tên khác cho từng phòng lúc tạo.
 
 ## Mật khẩu admin — lần đầu
 
@@ -84,7 +88,8 @@ API (token qua connector, không push bằng git CLI vì token không đọc đ�
   Trang chủ đã trắng nên không còn danh sách phòng công khai.
 - `POST /api/rooms {name}` — ĐÃ TẮT (08/12/2026), trả `403 admin_only`;
   phòng mới chỉ admin tạo
-- `POST /api/admin/rooms {note}` — admin tạo phòng (cần đăng nhập)
+- `POST /api/admin/rooms {note, aiName}` — admin tạo phòng (cần đăng nhập;
+  aiName không bắt buộc, để trống/vắng thì lấy SUSU, tối đa 30 ký tự)
 - `DELETE /api/admin/rooms/:code` — admin xóa 1 phòng + chat của nó
   (cần đăng nhập; phòng không tồn tại → 404)
 - `DELETE /api/admin/rooms` — admin xóa TẤT CẢ các phòng (cần đăng nhập;
