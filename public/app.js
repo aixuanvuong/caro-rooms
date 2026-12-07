@@ -251,7 +251,7 @@ function renderRoom(code) {
       paint();
       loadChat();
     } catch (e) {
-      body.innerHTML = '<div class="panel"><h2>Không tìm thấy phòng 😢</h2><p class="sub">Link phòng có thể sai hoặc phòng đã bị xóa. Bạn kiểm tra lại link anh Vương gửi nhé.</p></div>';
+      body.innerHTML = '<div class="panel"><h2>Không tìm thấy phòng 😢</h2><p class="sub">Link phòng có thể sai hoặc phòng đã bị xóa. Bạn kiểm tra lại link nhé.</p></div>';
       clearInterval(roomTimer);
     }
   }
